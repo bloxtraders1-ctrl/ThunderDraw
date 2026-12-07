@@ -1,0 +1,40 @@
+.td-pack-opening-panel {
+  width: 100%;
+  background: #101820;
+  border-bottom: 1px solid #34434e;
+}
+
+.td-pack-opening-panel > div:has(> [data-testid="mystery-box-stage-content"]) {
+  background: transparent;
+  border-bottom: 0;
+}
+
+.td-pack-opening-controls {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 4px 16px 20px;
+}
+
+.td-pack-opening-controls > div:first-child { width: min(100%, 760px); }
+.td-pack-action-row { justify-content: center; flex-wrap: wrap; }
+.td-pack-borrow-button { min-height: 40px; padding: 0 13px; border-radius: 6px; border: 1px solid #486274; background: #1a2934; color: #eff7fb; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.td-pack-borrow-button[data-active] { border-color: #8ed8ef; color: #b8eaff; }
+.td-pack-borrow-button:disabled { opacity: .55; }
+.td-pack-borrow-panel { width: min(100%, 430px); display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .22s ease, opacity .18s ease; }
+.td-pack-borrow-panel[data-expanded="true"] { grid-template-rows: 1fr; opacity: 1; }
+.td-pack-borrow-inner { min-height: 0; overflow: hidden; }
+.td-pack-borrow-heading { display: flex; align-items: center; gap: 12px; padding: 13px 10px 5px; color: #eff7fb; font-size: 13px; }
+.td-pack-borrow-heading strong { margin-left: auto; color: #8ed8ef; }
+.td-pack-borrow-heading button { color: #b2c1ce; padding: 5px 8px; text-decoration: underline; }
+.td-pack-borrow-panel input[type="range"] { display: block; width: calc(100% - 20px); min-height: 32px; margin: 0 10px; accent-color: #8ed8ef; cursor: pointer; }
+.td-pack-borrow-scale { display: flex; justify-content: space-between; padding: 0 10px; color: #b2c1ce; font-size: 12px; }
+.td-pack-borrow-panel p { margin: 8px 10px 12px; color: #b3c5d3; font-size: 13px; line-height: 1.4; }
+@media (max-width: 600px) {
+  .td-pack-opening-controls { padding-inline: 12px; }
+  .td-pack-borrow-button { min-height: 44px; padding-inline: 10px; }
+  .td-pack-action-row { gap: 6px; }
+  .td-pack-action-row > div { flex: 0 0 auto; }
+  .td-pack-opening-controls div:has(> .td-pack-action-row) { height: auto; }
+}
+@media (prefers-reduced-motion: reduce) { .td-pack-borrow-panel { transition: none; } }

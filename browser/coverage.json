@@ -1,0 +1,161 @@
+{
+  "savedResponses": 76,
+  "bytes": 3614229,
+  "events": [
+    {
+      "step": "battle-lobby",
+      "route": "/en/case-battles",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-1",
+      "route": "/en/case-battles/d662f1ea-a506-4b35-b2fd-e0095df84022",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-2",
+      "route": "/en/case-battles/d2e94935-a8c8-4ffc-b167-d49acd2269d7",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-3",
+      "route": "/en/case-battles/8b4c9da0-ae40-4d01-bfad-f5060cbbab39",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-4",
+      "route": "/en/case-battles/41f4fdbe-ec67-42ff-96f8-6a244c486393",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-5",
+      "route": "/en/case-battles/4c1e0a9c-6a6b-44ae-b116-698faa4e0740",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-6",
+      "route": "/en/case-battles/f6a00621-b03c-4236-8ea2-dbec8cc61bcc",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-7",
+      "route": "/en/case-battles/77c73d14-bf4b-4121-9f6f-1ecf27dceaef",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-8",
+      "route": "/en/case-battles/6f1a38a0-9643-41fe-91d9-259df676dd51",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-9",
+      "route": "/en/case-battles/35fd5639-6ddd-430f-9ca2-e978d1e644cd",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-10",
+      "route": "/en/case-battles/b6f26375-98ec-4581-896a-fc6520d7b4d9",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-11",
+      "route": "/en/case-battles/c7d87803-b565-4f79-9565-5af25516d8d7",
+      "status": "saved"
+    },
+    {
+      "step": "public-room-12",
+      "route": "/en/case-battles/342844cf-428b-45f9-bfb2-6be6724850b3",
+      "status": "saved"
+    },
+    {
+      "step": "create-battle",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Classic",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Share",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Sprint",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Jackpot",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-2 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-3 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-4 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-6 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-2v2",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-2v2v2",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-3v3",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "modifier-Last Chance",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "modifier-Inverted",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "speed-Normal speed",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "speed-Fast spin",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "speed-Turbo spin",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "add-pack",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    }
+  ]
+}

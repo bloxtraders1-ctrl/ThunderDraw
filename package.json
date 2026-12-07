@@ -1,0 +1,10 @@
+{
+  "name": "thunderdraw-private-staging",
+  "version": "0.1.0",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node replay.cjs",
+    "test": "node verify-thunderdraw.cjs && node verify-fairness.cjs && node verify-towers.cjs && node verify-staging.cjs"
+  }
+}

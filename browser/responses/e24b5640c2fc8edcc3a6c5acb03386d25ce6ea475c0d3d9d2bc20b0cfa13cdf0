@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="c"><rect width="512" height="512" rx="56"/></clipPath>
+    <path id="s" d="M0-1 0.224-.309.951-.309.363.118.588.809 0 .382-.588.809-.363.118-.951-.309-.224-.309Z"/>
+  </defs>
+  <g clip-path="url(#c)">
+    <rect width="512" height="512" fill="#de2910"/>
+    <g fill="#ffde00">
+      <use xlink:href="#s" transform="translate(112 128) scale(61)"/>
+      <use xlink:href="#s" transform="translate(214 67) rotate(23) scale(21)"/>
+      <use xlink:href="#s" transform="translate(256 113) rotate(46) scale(21)"/>
+      <use xlink:href="#s" transform="translate(254 177) rotate(69) scale(21)"/>
+      <use xlink:href="#s" transform="translate(210 222) rotate(92) scale(21)"/>
+    </g>
+  </g>
+  <rect x="2" y="2" width="508" height="508" rx="54" fill="none" stroke="#c82314" stroke-width="4"/>
+</svg>

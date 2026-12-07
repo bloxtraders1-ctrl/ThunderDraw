@@ -1,0 +1,8 @@
+.td-accounts/
+local-upgrader.json
+local-battles.json
+google-auth.local.json*
+.env
+*.log
+*.tmp
+*.lock

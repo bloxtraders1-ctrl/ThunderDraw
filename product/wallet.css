@@ -1,0 +1,489 @@
+/* Deposit layout and wallet colors from the archived HTTrack components. */
+.td-site-actions .td-wallet-entry {
+  min-width: 96px;
+  min-height: 36px;
+  color: #f7fbfd;
+  background: #4db5db;
+  font-variant-numeric: tabular-nums;
+}
+
+.td-deposit-dialog {
+  width: min(896px, calc(100% - 32px));
+  height: min(672px, calc(100dvh - 32px));
+  max-width: none;
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  border: 0;
+  border-radius: 16px;
+  color: #f4f6f6;
+  background: #1a1d1e;
+  font: 14px Wigrum, system-ui, sans-serif;
+}
+.td-deposit-dialog::backdrop { background: #1a1d1ed9; }
+.td-wallet-page { width: min(896px, calc(100% - 32px)); margin: 32px auto 60px; }
+.td-wallet-page .td-deposit-panel { min-height: 600px; border-radius: 16px; overflow: hidden; }
+.td-deposit-panel {
+  --td-deep: #1a1d1e;
+  --td-rail: #272d2f;
+  --td-control: #2f3537;
+  --td-control-border: #414a4e;
+  --td-primary: #4db5db;
+  --td-muted: #a1aaad;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--td-deep);
+  color: #f4f6f6;
+}
+.td-deposit-panel [hidden] { display: none !important; }
+.td-deposit-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 76px;
+  padding: 20px 24px;
+}
+.td-deposit-heading :is(h1, h2) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 24px;
+}
+.td-deposit-heading svg { width: 24px; height: 24px; color: var(--td-primary); }
+.td-deposit-close {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--td-muted);
+  background: #292e30;
+  font: 23px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.td-deposit-close:hover { background: var(--td-control); color: #fff; }
+.td-deposit-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 24px;
+  padding: 0 24px;
+  min-height: 46px;
+  border-bottom: 1px solid #2c3234;
+}
+.td-deposit-tabs a {
+  display: flex;
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  color: #c2cbd0;
+  font-size: 14px;
+  font-weight: 800;
+}
+.td-deposit-tabs a[aria-current] { border-bottom-color: var(--td-primary); color: var(--td-primary); }
+.td-deposit-tabs a:hover { color: var(--td-primary); }
+.td-deposit-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  min-height: 0;
+}
+.td-wallet-withdraw-summary dl { display: grid; gap: 16px; margin: 0 0 14px; }
+.td-wallet-withdraw-summary dt { color: #b8c6cb; font-size: 12px; }
+.td-wallet-withdraw-summary dd { margin: 4px 0 0; color: #eff7fa; font-size: 20px; font-weight: 750; }
+.td-wallet-withdraw-summary a, .td-wallet-withdraw-form > a { color: var(--td-primary); }
+.td-wallet-withdraw-form :is(input, select) { padding-inline: 12px; }
+.td-wallet-withdraw-form select { appearance: auto; }
+.td-deposit-rail { padding: 20px; background: var(--td-rail); }
+.td-deposit-selected {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  min-height: 96px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px #3b7187;
+  background: #2d4149;
+  min-width: 0;
+}
+.td-deposit-selected > div { display: flex; align-items: center; justify-content: space-between; }
+.td-deposit-selected strong { font-size: 16px; font-weight: 800; }
+.td-deposit-check {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--td-primary);
+  color: #eff6f7;
+}
+.td-deposit-check svg { width: 11px; height: 11px; }
+.td-deposit-selected .td-asset-icons { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+.td-asset-icons svg { width: 20px; height: 20px; flex: 0 0 20px; }
+.td-deposit-form {
+  display: grid;
+  align-content: start;
+  gap: 20px;
+  min-width: 0;
+  padding: 24px 34px 25px 28px;
+  overflow: auto;
+}
+.td-deposit-form label, .td-invite-bind label {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 700;
+}
+.td-deposit-select, .td-deposit-amount { position: relative; display: flex; }
+.td-deposit-select::after {
+  position: absolute;
+  top: 17px;
+  right: 16px;
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border: solid #afb8bb;
+  border-width: 0 1px 1px 0;
+  pointer-events: none;
+  content: '';
+}
+.td-select-icon {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+}
+.td-select-icon svg { width: 100%; height: 100%; }
+.td-deposit-form :is(input, select), .td-invite-bind input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #f5f7f7;
+  background: var(--td-control, #2f3537);
+  color-scheme: dark;
+  font: 700 14px Wigrum, system-ui, sans-serif;
+}
+.td-deposit-form select {
+  min-height: 44px;
+  padding: 0 32px 0 47px;
+  appearance: none;
+  cursor: pointer;
+}
+.td-deposit-form input, .td-invite-bind input {
+  min-height: 48px;
+  padding: 0 72px 0 12px;
+  border-color: var(--td-control-border, #414a4e);
+}
+.td-invite-bind input { padding-right: 12px; }
+.td-deposit-form input::placeholder { color: var(--td-muted); font-weight: 400; }
+.td-deposit-form input[name="reference"] { padding-right: 12px; }
+.td-deposit-address {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+  padding: 12px;
+  border-radius: 8px;
+  background: #25343a;
+}
+.td-deposit-form [data-receiving-address] { padding-inline: 10px; font-family: ui-monospace, monospace; }
+.td-deposit-address p { grid-column: 1 / -1; }
+.td-deposit-address button {
+  min-height: 48px;
+  border: 1px solid #4d7684;
+  border-radius: 6px;
+  padding-inline: 10px;
+  background: #304b56;
+  color: #effaff;
+  cursor: pointer;
+}
+.td-deposit-amount > span {
+  position: absolute;
+  top: 14px;
+  right: 12px;
+  pointer-events: none;
+}
+.td-deposit-submit {
+  min-height: 48px;
+  border: 0;
+  border-radius: 6px;
+  color: #f9fdff;
+  background: var(--td-primary);
+  font: 800 14px Wigrum, system-ui, sans-serif;
+  cursor: pointer;
+}
+.td-deposit-submit:disabled, .td-deposit-form:has(input[name="amount"]:invalid) .td-deposit-submit {
+  background: #34697d;
+  color: #94abb2;
+}
+.td-deposit-preview, .td-deposit-status {
+  margin: 0;
+  color: var(--td-muted);
+  font-size: 12px;
+}
+.td-deposit-preview a { color: var(--td-primary); }
+.td-deposit-status:empty { display: none; }
+.td-deposit-status[data-error] { color: #ffc6b2; }
+.td-profile-hero button[data-copy-account] {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 4px;
+  color: #b8e7fb;
+  background: #416077;
+  font: inherit;
+  cursor: pointer;
+}
+.td-level-progress { display: grid; flex-basis: 100%; gap: 6px; font-size: 13px; }
+.td-level-progress > div { display: flex; justify-content: space-between; gap: 10px; }
+.td-level-progress span { color: #b1c5d3; }
+.td-level-progress progress { width: 100%; height: 10px; accent-color: #87cce8; }
+.td-account-stat-title { margin: 3px 0; font-size: 17px; }
+.td-affiliate-banner {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: clamp(20px, 5vw, 36px);
+  border: 1px solid #43697e;
+  border-radius: 12px;
+  background: repeating-linear-gradient(132deg, #ffffff06 0 1px, transparent 1px 38px),
+    linear-gradient(115deg, #172b3e, #294d65 78%, #244058);
+}
+.td-affiliate-banner h2 { margin: 0; font-size: clamp(23px, 5vw, 38px); }
+.td-affiliate-banner p { margin: 8px 0; color: #c2d6e3; font-size: 14px; }
+.td-affiliate-banner .td-affiliate-rate { color: #edf7fc; font-size: 17px; font-weight: 700; }
+.td-affiliate-rate strong { padding-right: 4px; color: #a1d9f0; font-size: clamp(31px, 6vw, 49px); }
+.td-affiliate-banner a { margin-top: 7px; }
+.td-affiliate-banner img { width: min(25%, 164px); height: auto; object-fit: contain; }
+.td-invite-bind { display: flex; gap: 10px; align-items: end; margin-top: 10px; }
+.td-referral-tools:has(.td-edit-referral) { grid-template-columns: minmax(200px, .4fr) minmax(0, 1fr) auto; }
+.td-edit-referral { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 7px; }
+.td-edit-referral button { white-space: nowrap; }
+.td-claim-amount { display: inline-block; margin-top: 8px; color: #b5e1f7; font-size: 22px; }
+@media (max-width: 750px) {
+  .td-deposit-dialog { height: auto; max-height: calc(100dvh - 24px); }
+  .td-deposit-heading { min-height: 62px; }
+  .td-deposit-tabs { min-height: 40px; }
+  .td-deposit-heading, .td-deposit-tabs, .td-deposit-form, .td-deposit-rail { padding-inline: 14px; }
+  .td-deposit-layout { display: block; }
+  .td-deposit-rail { padding-block: 12px; }
+  .td-deposit-selected { min-height: auto; gap: 6px; padding: 9px 12px; }
+  .td-deposit-form { gap: 14px; padding-top: 14px; }
+  .td-profile-tabs { overflow-x: auto; }
+  .td-referral-tools:has(.td-edit-referral) { grid-template-columns: minmax(0, 1fr) auto; }
+  .td-edit-referral { grid-column: 1 / -1; }
+}
+@media (max-width: 435px) {
+  .td-site-actions .td-wallet-entry { min-width: 54px; }
+  .td-invite-bind { flex-wrap: wrap; }
+}
+@media (max-width: 365px) {
+  .td-site-actions:has(.td-wallet-entry) .td-site-create { display: none; }
+}
+
+/* Account popover and statistics geometry from the captured account menu and reference. */
+.td-site-actions .td-profile-menu summary {
+  min-height: 40px;
+  gap: 9px;
+  padding-inline: 8px;
+  background: #292e30;
+  color: #f4f6f6;
+}
+.td-site-actions .td-profile-menu > div {
+  width: min(266px, 88vw);
+  padding: 5px 8px 8px;
+  border: 0;
+  border-radius: 7px;
+  color: #d2d8da;
+  background: #242829;
+  box-shadow: 0 8px 18px #10141760;
+}
+.td-profile-menu > div > :is(a, button) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  padding: 6px 6px;
+  color: #d2d8da;
+  font-size: 14px;
+  font-weight: 700;
+}
+.td-profile-menu > div > :is(a, button):hover { color: #fff; background: #2d3335; }
+.td-profile-menu svg, .td-profile-logout svg { flex: none; width: 20px; height: 20px; }
+.td-menu-invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px;
+  margin: 5px 0;
+  padding: 9px 4px;
+  border-top: 1px solid #343a3c;
+  border-bottom: 1px solid #343a3c;
+}
+.td-menu-invite label { display: grid; gap: 4px; color: #adb8ba; font-size: 12px; }
+.td-menu-invite input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding-inline: 10px;
+  border: 1px solid #3c4648;
+  border-radius: 5px;
+  background: #232728;
+  color: #f4f6f6;
+  font: 700 13px Wigrum, system-ui, sans-serif;
+}
+.td-menu-invite button {
+  width: auto;
+  height: 40px;
+  padding-inline: 14px;
+  border-radius: 5px;
+  background: #33393a;
+  color: #eef3f3;
+  font-weight: 700;
+}
+.td-menu-invite p { grid-column: 1 / -1; margin: 0; color: #b6dbe4; font-size: 12px; }
+.td-menu-invite p:empty { display: none; }
+.td-profile-page { width: min(100% - 36px, 1240px); gap: 24px; }
+.td-profile-hero { padding: 24px; border: 0; border-radius: 12px; background: #242829; }
+.td-profile-hero h1 { font-size: 17px; }
+.td-profile-hero > .td-avatar { width: 64px; }
+.td-profile-hero button[data-copy-account] { background: #33393a; color: #cad6d8; }
+.td-profile-logout { margin-inline-start: auto; }
+.td-profile-logout button { gap: 8px; border-color: transparent; background: #363b3c; color: #f0f6f7; }
+.td-level-progress { margin-top: 4px; }
+.td-level-progress progress { height: 8px; border: 0; border-radius: 4px; overflow: hidden; background: #343a3c; }
+.td-level-progress progress::-webkit-progress-bar { background: #343a3c; }
+.td-level-progress progress::-webkit-progress-value { background: #4db5db; }
+.td-account-stats { display: grid; gap: 16px; margin-block: 7px 0; }
+.td-account-stats .td-profile-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 16px; }
+.td-account-stats .td-profile-metrics > div {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: center;
+  min-height: 80px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 11px;
+  background: #242829;
+}
+.td-account-stats .td-profile-metrics dt { color: #acb7ba; font-size: 14px; }
+.td-account-stats .td-profile-metrics dd { margin: 0; color: #f5f7f8; font-size: 18px; }
+.td-stat-icon {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: #293b42;
+  color: #4db5db;
+}
+.td-stat-icon svg { width: 23px; height: 23px; }
+.td-profile-page > .td-profile-tabs {
+  gap: 15px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid #303536;
+  border-radius: 0;
+  background: transparent;
+}
+.td-profile-page > .td-profile-tabs a { padding: 10px 8px 13px; white-space: nowrap; }
+.td-profile-page > .td-profile-tabs a[aria-current="page"] {
+  border-bottom: 2px solid #4db5db;
+  border-radius: 0;
+  background: transparent;
+  color: #f4f6f6;
+}
+@media (max-width: 860px) {
+  .td-account-stats .td-profile-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .td-profile-page { width: calc(100% - 20px); }
+  .td-profile-hero { padding: 14px; }
+  .td-profile-hero > .td-avatar { width: 44px; }
+  .td-account-stats .td-profile-metrics > div { grid-template-columns: 33px minmax(0, 1fr); gap: 3px 7px; padding: 9px 7px; }
+  .td-stat-icon { width: 33px; height: 33px; }
+  .td-stat-icon svg { width: 16px; height: 16px; }
+}
+
+.td-wallet-progress {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #3d5967;
+  border-radius: 9px;
+  background: #1a292f;
+  font-variant-numeric: tabular-nums;
+}
+.td-wallet-progress-label { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.td-wallet-progress-label h3 { font-size: 13px; margin: 0; }
+.td-wallet-progress-label span { color: #bde7f6; font-size: 12px; font-weight: 750; }
+.td-wallet-progress progress {
+  appearance: none;
+  width: 100%;
+  height: 8px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #33464e;
+}
+.td-wallet-progress progress::-webkit-progress-bar { background: #33464e; }
+.td-wallet-progress progress::-webkit-progress-value { background: linear-gradient(90deg, #3fa8d1, #87dff4); border-radius: 999px; }
+.td-wallet-progress progress::-moz-progress-bar { background: linear-gradient(90deg, #3fa8d1, #87dff4); border-radius: 999px; }
+.td-wallet-progress p { margin: 0; color: #cbdce5; font-size: 12px; line-height: 1.4; }
+.td-withdraw-help { padding: 11px 12px; border: 1px solid #37474e; border-radius: 7px; color: #ccdbe2; }
+.td-withdraw-help summary { color: #e0f3fb; cursor: pointer; font-size: 13px; font-weight: 750; }
+.td-withdraw-help p { margin: 8px 0; font-size: 12px; line-height: 1.5; }
+.td-withdraw-help a { color: #91d9f4; }
+.td-withdraw-breakdown { margin: 8px 0; padding: 6px 9px; border-radius: 5px; background: #232d31; font-size: 12px; }
+.td-withdraw-breakdown > div { display: flex; justify-content: space-between; gap: 10px; padding-block: 2px; }
+.td-withdraw-breakdown dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+.td-deposit-options { border: 0; margin: 0; min-width: 0; padding: 0; }
+.td-deposit-offer-terms { margin-top: 9px; color: #bfccd0; font-size: 12px; }
+.td-deposit-offer-terms summary { cursor: pointer; color: #cbeaf5; font-weight: 750; }
+.td-deposit-offer-terms ul { display: grid; gap: 5px; list-style: none; padding: 0; margin: 7px 0; }
+.td-deposit-offer-terms li { display: flex; justify-content: space-between; gap: 2px 8px; flex-wrap: wrap; }
+.td-deposit-bonus-quote { margin: 9px 0 0; padding: 8px 9px; border: 1px solid #457389; border-radius: 6px; background: #213440; color: #e6f6fd; font-size: 12px; line-height: 1.4; }
+@media (max-width: 360px) { .td-deposit-option-grid { grid-template-columns: minmax(0, 1fr); } }
+
+.td-crypto-choices { margin: 0; padding: 0; border: 0; display: grid; gap: 10px; min-width: 0; }
+.td-crypto-choices legend { padding: 0 0 9px; color: #c1d2e4; font-size: 12px; font-weight: 750; }
+.td-crypto-choices .td-deposit-selected { display: grid; gap: 10px; position: relative; cursor: pointer; border-color: #455966; }
+.td-crypto-choices .td-deposit-selected input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.td-crypto-choices .td-deposit-selected:has(:checked) { outline: 2px solid #82c9ee; outline-offset: -2px; }
+.td-crypto-choices .td-deposit-selected:has(:focus-visible) { outline: 2px solid #d5f0ff; outline-offset: 2px; }
+.td-crypto-choices .td-deposit-selected > span:first-of-type { display: grid; }
+.td-crypto-choices .td-deposit-selected small { color: #bfcede; display: block; font-size: 11px; }
+.td-crypto-choices .td-deposit-selected b { font-size: 14px; color: #a2e0ff; }
+.td-crypto-choices .td-asset-icons { display: flex; }
+.td-crypto-choices .td-deposit-promo, .td-wallet-tip-banner {
+  min-height: 124px;
+  align-items: center;
+  background: linear-gradient(90deg,#0e1b2b 15%,#0e1b2bd9 37%,#0e1b2b09), url('/_local/deposit-offer.webp') right center / cover;
+}
+.td-deposit-promo strong { max-width: 12ch; }
+.td-wallet-tip-banner { padding: 12px; border: 1px solid #455966; border-radius: 8px; }
+.td-wallet-tip-banner h3 { margin: 0; }
+.td-wallet-tip-banner + p { margin-top: 10px; color: #b7c9d9; line-height: 1.5; }
+.td-deposit-options[hidden] { display: none; }
+@media (max-width: 580px) {
+  .td-crypto-choices { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .td-crypto-choices .td-deposit-selected { min-height: 105px; }
+}
+
+@media (max-width: 660px) {
+  .td-site-actions .td-wallet-entry { min-height: 40px; }
+  .td-deposit-dialog { overscroll-behavior: contain; }
+  .td-deposit-panel :is(input:not([type="radio"]), select) { font-size: 16px; }
+  .td-deposit-close { min-width: 44px; min-height: 44px; }
+}

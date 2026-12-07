@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs><clipPath id="c"><rect width="512" height="512" rx="56"/></clipPath></defs>
+  <g clip-path="url(#c)">
+    <rect width="512" height="512" fill="#fff"/>
+    <g transform="rotate(33.69 256 256)">
+      <circle cx="256" cy="256" r="91" fill="#cd2e3a"/>
+      <path d="M165 256a91 91 0 0 0 182 0 45.5 45.5 0 0 0-91 0 45.5 45.5 0 0 1-91 0Z" fill="#0047a0"/>
+    </g>
+    <g fill="#111">
+      <g transform="translate(105 102) rotate(-33.69)"><rect x="-58" y="-28" width="116" height="14"/><rect x="-58" y="-7" width="116" height="14"/><rect x="-58" y="14" width="116" height="14"/></g>
+      <g transform="translate(407 410) rotate(-33.69)"><rect x="-58" y="-28" width="48" height="14"/><rect x="10" y="-28" width="48" height="14"/><rect x="-58" y="-7" width="48" height="14"/><rect x="10" y="-7" width="48" height="14"/><rect x="-58" y="14" width="48" height="14"/><rect x="10" y="14" width="48" height="14"/></g>
+      <g transform="translate(407 102) rotate(33.69)"><rect x="-58" y="-28" width="48" height="14"/><rect x="10" y="-28" width="48" height="14"/><rect x="-58" y="-7" width="116" height="14"/><rect x="-58" y="14" width="48" height="14"/><rect x="10" y="14" width="48" height="14"/></g>
+      <g transform="translate(105 410) rotate(33.69)"><rect x="-58" y="-28" width="116" height="14"/><rect x="-58" y="-7" width="48" height="14"/><rect x="10" y="-7" width="48" height="14"/><rect x="-58" y="14" width="116" height="14"/></g>
+    </g>
+  </g>
+  <rect x="2" y="2" width="508" height="508" rx="54" fill="none" stroke="#d8dde3" stroke-width="4"/>
+</svg>

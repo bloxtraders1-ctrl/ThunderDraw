@@ -1,0 +1,369 @@
+'use strict';
+const vip = require('./vip.cjs');
+
+const { randomUUID } = require('node:crypto');
+const { escapeHTML, credits } = require('./account-pages.cjs');
+const { accountPolicy, accountStatuses, limitLabels, accountRoles, accountRole, testerDemoDivisor } = require('./account-controls.cjs');
+const { reviewFlags } = require('./review-flags.cjs');
+const { racePage } = require('./race-page.cjs');
+const { streamerTerms } = require('./streamer.cjs');
+const { minimumClaimTurnover } = require('./streamer-funding.cjs');
+const { depositAddresses } = require('./wallet-deposit.cjs');
+
+const adminRoute = '/Noope-admin';
+const stagingAdminId = process.env.THUNDERDRAW_STAGING_ADMIN_ID || '';
+const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
+const accountCode = id => id.slice(0, 12).toUpperCase();
+const readableDate = value => Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? dateFormat.format(value) : '—';
+const dollars = cents => '$' + credits(cents);
+const hidden = (name, value) => `<input type="hidden" name="${name}" value="${escapeHTML(value)}">`;
+const tabURL = tab => adminRoute + '?tab=' + tab;
+const userURL = id => tabURL('users') + '&amp;member=' + encodeURIComponent(id);
+const statusBadge = (status, label) => `<span class="td-admin-status td-admin-status--${status}">${label}</span>`;
+const noticeText = {
+  approve: 'Deposit approved and credited.',
+  reject: 'Deposit rejected.',
+  'mark-sent': 'Withdrawal marked sent.',
+  'reject-withdrawal': 'Withdrawal rejected and funds returned.',
+  controls: 'Account controls saved.',
+  adjust: 'Balance adjustment recorded.',
+  'pay-race-prize': 'Race prize credited to the player’s balance.',
+  'disqualify-race-prize': 'Player disqualified from this race’s prize.',
+  'save-deposit-address': 'Deposit address saved.',
+  'creator-settings': 'Streamer terms saved.',
+  'creator-cashout-pay': 'Streamer cashout approved.',
+  'creator-cashout-reject': 'Streamer cashout declined.',
+  'creator-campaign-approve': 'Referral leaderboard started.',
+  'creator-campaign-reject': 'Referral leaderboard declined.',
+  'vip-settings': 'VIP rates updated.',
+  'vip-bounty-start': 'The monthly VIP wager bounty is active.',
+  'vip-bounty': 'VIP wager bounty credited.',
+  'creator-campaign-settle': 'Leaderboard prizes credited.',
+};
+const flagTypes = { address: 'Shared withdrawal address', ip: 'Shared sign-in IP', deposit: 'Repeated deposit TXID' };
+
+function isAdmin(requester, listAccounts) {
+  return Boolean(requester && /^[a-f0-9]{64}$/.test(stagingAdminId) && requester.id === stagingAdminId && listAccounts().some(account => account.id === requester.id));
+}
+
+function copyField(label, value) {
+  return `<div class="td-admin-copy" data-payment-copy>
+    <dt>${label}</dt><dd>${value ? `<code data-payment-value>${escapeHTML(value)}</code>
+      <button type="button" data-copy-payment aria-label="Copy ${label.toLowerCase()}">Copy</button>` : '<span>Not recorded</span>'}</dd>
+  </div>`;
+}
+
+function paymentCard(record, kind, duplicate = false) {
+  const { account, status } = record;
+  const deposit = kind === 'deposit';
+  const pending = status === 'pending';
+  const labels = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected', sent: 'Sent', preview: 'Legacy preview' };
+  const source = { 'streamer-balance': 'Streamer balance', 'affiliate-balance': 'Affiliate earnings', 'cash-balance': 'Main wallet' }[record.source];
+  const decision = deposit
+    ? `<button class="td-admin-primary" name="operation" value="approve">Approve</button>
+       <button class="td-admin-secondary" name="operation" value="reject">Reject</button>`
+    : `<label>Payout transaction ID<input name="payoutReference" autocomplete="off" spellcheck="false" minlength="64" maxlength="88"
+         placeholder="Paste after sending" required></label>
+       <button class="td-admin-primary" name="operation" value="mark-sent">Mark sent</button>
+       <button class="td-admin-secondary" name="operation" value="reject-withdrawal" formnovalidate>Reject and return ${source ? 'balance' : 'items'}</button>`;
+  return `<article class="td-admin-payment">
+    <header><div><a href="${userURL(account.id)}">${escapeHTML(account.name)}</a> <small>${accountCode(account.id)}</small>
+      <p>${escapeHTML(record.currency)} · ${escapeHTML(record.network)} · ${readableDate(record.date)} UTC${source ? ' · ' + source : ''}</p></div>
+      <div class="td-admin-payment-amount"><strong>${dollars(record.cents)}</strong>${statusBadge(status, labels[status] || status)}</div></header>
+    <dl class="td-admin-payment-fields">
+      ${deposit ? copyField('Transaction ID', record.reference) + copyField('Receiving address', record.receivingAddress || '')
+        : copyField('Destination address', record.address || '')}
+      ${deposit && record.bonus && status !== 'rejected' ? `<div><dt>Selected deposit bonus</dt><dd>${dollars(record.bonus.cents)} · ${dollars(record.bonus.requiredCents)} qualifying wagering</dd></div>` : ''}
+      ${!deposit && record.destinationTag !== undefined && record.destinationTag !== '' ? copyField('Destination tag', record.destinationTag) : ''}
+      ${!deposit && status === 'sent' ? copyField('Payout transaction ID', record.payoutReference) : ''}
+    </dl>
+    ${duplicate ? '<p class="td-admin-payment-warning">More than one account reported this transaction. Verify the sender before crediting it.</p>' : ''}
+    ${status === 'preview' ? `<p>This preview saved only the address ending in <code>${escapeHTML(record.addressSuffix || '—')}</code>.</p>` : ''}
+    ${pending && (deposit || record.address) ? `<form class="td-admin-decisions" action="${adminRoute}/action" method="post">
+      ${hidden('member', account.id)}${hidden(deposit ? 'claim' : 'withdrawal', record.id)}${decision}</form>` : ''}
+  </article>`;
+}
+
+function cashierPage(deposits, withdrawals, queue) {
+  const viewingWithdrawals = queue === 'withdrawals';
+  const kind = viewingWithdrawals ? 'withdrawal' : 'deposit';
+  const records = viewingWithdrawals ? withdrawals : deposits;
+  const claimants = new Map();
+  for (const claim of deposits) {
+    const accounts = claimants.get(claim.key) || new Set();
+    accounts.add(claim.account.id);
+    claimants.set(claim.key, accounts);
+  }
+  const pending = records.filter(record => record.status === 'pending').sort((a, b) => a.date - b.date);
+  const history = records.filter(record => record.status !== 'pending')
+    .sort((a, b) => (b.decidedAt || b.date) - (a.decidedAt || a.date)).slice(0, 50);
+  const link = tabURL('cashier') + '&amp;queue=';
+  const count = items => items.filter(record => record.status === 'pending').length;
+  return `<nav class="td-admin-queue-tabs" aria-label="Cashier">
+    <a href="${link}deposits"${viewingWithdrawals ? '' : ' aria-current="page"'}>Deposits <span>${count(deposits)}</span></a>
+    <a href="${link}withdrawals"${viewingWithdrawals ? ' aria-current="page"' : ''}>Withdrawals <span>${count(withdrawals)}</span></a>
+    </nav>
+    <section class="td-admin-section td-admin-queue">
+      <h2>Pending ${kind}s</h2>
+      <p>${viewingWithdrawals ? 'Send the crypto payout to the destination shown, then record the payout transaction ID.'
+        : 'Verify who sent the transfer, its receiving address, and the USD amount before approving.'}</p>
+      ${pending.length ? pending.map(record => paymentCard(record, kind, !viewingWithdrawals && claimants.get(record.key)?.size > 1)).join('') : `<p class="td-admin-empty">No ${kind}s awaiting review.</p>`}
+    </section>
+    <details class="td-admin-section td-admin-queue"><summary>${viewingWithdrawals ? 'Withdrawal history' : 'Deposit decisions'} <span>${history.length}</span></summary>
+      ${history.length ? history.map(record => paymentCard(record, kind)).join('') : `<p class="td-admin-empty">No ${kind}s reviewed yet.</p>`}</details>`;
+}
+
+function userDetail(account, actor) {
+  const { status, limits } = accountPolicy(account.wallet);
+  const role = accountRole(account.wallet);
+  const bounty = vip.currentBounty(account.wallet, Date.now());
+  return `<section class="td-admin-section">
+    <h2>${escapeHTML(account.name)}</h2><p><code>${accountCode(account.id)}</code> · ${dollars(account.wallet.balanceCents)} balance</p>
+    <div class="td-admin-user-forms">
+      <form method="post" action="${adminRoute}/action">
+        <h3>Account status and limits</h3>
+        ${hidden('operation', 'controls')}${hidden('member', account.id)}
+        <label>Role<select name="accountRole">${Object.entries(accountRoles).map(([key, label]) =>
+          `<option value="${key}"${key === role ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+        <p>All roles use standard paid odds and can earn race prizes. Tester demo odds are ${100 / testerDemoDivisor}% of standard in Coinflip and pack previews.</p>
+        <label>Account status<select name="accountStatus">${Object.entries(accountStatuses)
+          .filter(([key]) => actor !== account.id || key === 'active')
+          .map(([key, label]) => `<option value="${key}"${key === status ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+        <p>Under review and banned accounts cannot play or make new wallet requests. Limits are in USD. Leave blank for no limit. Daily limits reset at midnight UTC.</p>
+        <div class="td-admin-limit-fields">${Object.entries(limitLabels).map(([key, label]) =>
+          `<label>${label}<input type="number" name="${key}" min="0" max="1000000" step="0.01" value="${limits[key] == null ? '' : (limits[key] / 100).toFixed(2)}"></label>`).join('')}</div>
+        <button class="td-admin-primary">Save controls</button>
+      </form>
+      <form method="post" action="${adminRoute}/action">
+        <h3>Adjust balance</h3>
+        ${hidden('operation', 'adjust')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
+        <label>Adjustment (USD)<input type="number" name="amount" min="-1000000" max="1000000" step="0.01" required></label>
+        <p>Enter a positive amount to add funds or a negative amount to deduct funds.</p>
+        <label>Reason<input type="text" name="reason" minlength="3" maxlength="160" required></label>
+        <button class="td-admin-secondary">Apply adjustment</button>
+      </form>
+      ${vip.isVip(account.wallet) ? `<form method="post" action="${adminRoute}/action">
+        <h3>VIP perks</h3>${hidden('operation', 'vip-settings')}${hidden('member', account.id)}
+        <label>Monthly lossback (%)<input name="lossback" type="number" min="0" max="20" step="1" value="${vip.settings(account.wallet).lossback}" required></label>
+        <p>VIP deposit bonus rates depend on the approved deposit amount when a player selects the bonus offer.</p>
+        <button class="td-admin-primary">Save VIP rates</button>
+      </form><form method="post" action="${adminRoute}/action">
+        <h3>Assign monthly VIP wager bounty</h3>${hidden('operation', 'vip-bounty-start')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
+        <label>Target and reward<select name="target" required>${vip.bountyTiers.map(tier =>
+          `<option value="${tier.target}">${dollars(tier.target)} target · ${dollars(tier.reward)} bounty</option>`).join('')}</select></label>
+        <p>Progress starts at zero on assignment. It resets on the first of each month at midnight UTC, and the assigned target carries forward.</p>
+        ${bounty ? `<p>Latest bounty: ${escapeHTML(bounty.status)} · ${dollars(bounty.wagered)} of ${dollars(bounty.target)} · Ends ${readableDate(bounty.endsAt)} UTC.</p>` : ''}
+        <button class="td-admin-primary">Assign monthly bounty</button>
+      </form><form method="post" action="${adminRoute}/action">
+        <h3>Manual bounty credit</h3>${hidden('operation', 'vip-bounty')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
+        <label>Amount (USD)<input name="bounty" type="number" min=".01" max="10000" step=".01" required></label>
+        <button class="td-admin-secondary">Credit wager bounty</button>
+      </form>` : '<p>VIP eligibility requires a single approved deposit of $1,500 or more.</p>'}
+    </div>
+  </section>`;
+}
+
+function usersPage(entries, query, member, actor) {
+  const selected = entries.find(account => account.id === member);
+  const matches = entries.filter(account =>
+    [account.name, accountCode(account.id)].some(value => value.toLowerCase().includes(query.toLowerCase())));
+  return `${selected ? userDetail(selected, actor) : ''}
+    <section class="td-admin-section"><h2>Users</h2>
+      <form action="${adminRoute}" method="get" class="td-admin-search">${hidden('tab', 'users')}
+        <input type="search" name="q" aria-label="Search by name or account ID" placeholder="Search by name or account ID" maxlength="80" value="${escapeHTML(query)}">
+        <button class="td-admin-secondary">Search</button></form>
+      ${matches.length ? `<div class="td-admin-table"><table>
+        <thead><tr><th scope="col">Display name</th><th scope="col">Account ID</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Balance</th><th scope="col">Pack results</th><th scope="col">Manage</th></tr></thead>
+        <tbody>${matches.map(account => {
+          const { status } = accountPolicy(account.wallet);
+          return `<tr><th scope="row">${escapeHTML(account.name)}</th><td>${accountCode(account.id)}</td><td>${accountRoles[accountRole(account.wallet)]}</td>
+            <td>${statusBadge(status, accountStatuses[status])}</td><td>${dollars(account.wallet.balanceCents)}</td>
+            <td>${(account.wallet.packHistory || []).length}</td><td><a href="${userURL(account.id)}">Manage</a></td></tr>`;
+        }).join('')}</tbody></table></div>` : '<p>No matching users.</p>'}</section>`;
+}
+
+function flagsPage(flags, kind) {
+  const type = Object.hasOwn(flagTypes, kind) ? kind : '';
+  const matches = type ? flags.filter(flag => flag.type === type) : flags;
+  return `<section class="td-admin-section"><h2>Review flags</h2>
+    <p>Check accounts that share a withdrawal address, recent sign-in IP, or deposit transaction ID. A shared detail alone does not establish abuse.</p>
+    <form class="td-admin-search" method="get" action="${adminRoute}">
+      ${hidden('tab', 'flags')}<select name="kind" aria-label="Flag type"><option value="">All flags</option>
+      ${Object.entries(flagTypes).map(([key, label]) => `<option value="${key}"${key === type ? ' selected' : ''}>${label}</option>`).join('')}</select>
+      <button>Filter</button></form>
+    ${matches.length ? matches.map(flag => `<article class="td-admin-flag"><header><strong>${flagTypes[flag.type]}</strong>
+      <time>${readableDate(flag.date)} UTC</time></header><dl>${copyField('Matched detail', flag.label)}</dl>
+      <ul>${flag.accounts.map(account => `<li><a href="${userURL(account.id)}">${escapeHTML(account.name)} <small>${accountCode(account.id)}</small></a></li>`).join('')}</ul>
+      </article>`).join('') : '<p class="td-admin-empty">No matching flags.</p>'}
+    </section>`;
+}
+
+function auditDetails(event) {
+  if (event.summary) return escapeHTML(event.summary);
+  if (event.reason && Number.isSafeInteger(event.before) && Number.isSafeInteger(event.after)) {
+    return `${dollars(event.before)} → ${dollars(event.after)}<small>${escapeHTML(event.reason)}</small>`;
+  }
+  if (Number.isSafeInteger(event.cents)) return dollars(event.cents);
+  if (event.action !== 'Account controls updated' || !event.before || !event.after) return '—';
+
+  const { before, after } = event;
+  const beforeRole = before.role || 'user';
+  const afterRole = after.role || 'user';
+  const previousLimits = before.limits || {};
+  const currentLimits = after.limits || {};
+  const limitAmount = amount => amount == null ? 'Unlimited' : dollars(amount);
+  const changes = Object.entries(limitLabels).filter(([key]) => previousLimits[key] !== currentLimits[key])
+    .map(([key, label]) => `${label} ${limitAmount(previousLimits[key])} → ${limitAmount(currentLimits[key])}`);
+  const status = side => accountStatuses[side.status] || '—';
+  return `${status(before)} → ${status(after)}
+    ${beforeRole !== afterRole ? `<small>${accountRoles[beforeRole] || '—'} → ${accountRoles[afterRole] || '—'}</small>` : ''}
+    ${changes.length ? `<small>${changes.join(' · ')}</small>` : ''}`;
+}
+
+function auditPage(entries) {
+  const events = entries.flatMap(account => (account.wallet.adminAudit || []).map(event => ({ ...event, account })))
+    .sort((a, b) => b.date - a.date).slice(0, 100);
+  return `<section class="td-admin-section"><h2>Admin activity</h2>
+    ${events.length ? `<div class="td-admin-table"><table>
+      <thead><tr><th scope="col">Date (UTC)</th><th scope="col">Admin</th><th scope="col">Account</th><th scope="col">Action</th><th scope="col">Details</th></tr></thead>
+      <tbody>${events.map(event => `<tr><td>${readableDate(event.date)}</td><td>${accountCode(event.actor)}</td>
+        <td><a href="${userURL(event.account.id)}">${accountCode(event.account.id)}</a></td><td>${escapeHTML(event.action)}</td>
+        <td>${auditDetails(event)}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p>No admin changes recorded yet.</p>'}</section>`;
+}
+
+function depositSettingsPage(config) {
+  return `<section class="td-admin-section"><h2>Deposit addresses</h2>
+    <p>These networks are configured for future deposits. The staging cashier is disabled.</p>
+    <div class="td-admin-addresses">${Object.entries(depositAddresses).flatMap(([currency, networks]) =>
+      Object.keys(networks).map(network => `<div><strong>${currency} · ${escapeHTML(network)}</strong>${statusBadge('pending', 'Disabled')}</div>`)).join('')}</div>
+  </section>
+  <section class="td-admin-section"><h2>Address history</h2>
+    ${config.addressChanges?.length ? `<div class="td-admin-table"><table><thead><tr><th scope="col">Changed (UTC)</th><th scope="col">Network</th>
+      <th scope="col">Previous address</th><th scope="col">New address</th><th scope="col">Admin</th></tr></thead><tbody>
+      ${config.addressChanges.slice(0, 50).map(entry => `<tr><td>${readableDate(entry.date)}</td><td>${entry.currency} · ${escapeHTML(entry.network)}</td>
+        <td><code>${escapeHTML(entry.previous || '—')}</code></td><td><code>${escapeHTML(entry.address || 'Disabled')}</code></td>
+        <td>${accountCode(entry.actor)}</td></tr>`).join('')}</tbody></table></div>` : '<p>No address changes recorded.</p>'}
+  </section>`;
+}
+
+function termsForm(account) {
+  const terms = streamerTerms(account.wallet);
+  const limits = [
+    ['daily', 'Daily claim amount (USD)', terms.dailyCents / 100, 0, 1_000_000, '.01'],
+    ['withdrawPercent', 'Withdrawable percentage (%)', terms.withdrawPercent, 0, 100, '1'],
+    ['withdrawCap', 'Withdrawal cap per claim (USD)', terms.withdrawCapCents / 100, 0, 1_000_000, '.01'],
+    ['minimumMinutes', 'Minimum session (minutes)', terms.minimumMinutes, 0, 720, '1'],
+    ['turnover', 'Streamer wagering before withdrawal (×)', terms.turnover, minimumClaimTurnover, 100, '1']
+  ];
+  const campaign = [
+    ['campaignCap', 'Prize pool limit (USD)', terms.campaignCapCents / 100, 0, 1_000_000, '.01'],
+    ['platformShare', 'ThunderDraw share (%)', terms.platformShare, 0, 100, '1'],
+    ['commission', 'Referral commission (%)', terms.commission, 0, 100, '1']
+  ];
+  const numberField = ([name, label, value, min, max, step]) =>
+    `<label>${label}<input required name="${name}" type="number" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
+  const enabled = terms.withdrawPercent && terms.withdrawCapCents;
+  return `<section class="td-admin-section td-admin-streamer-profile">
+    <div class="td-admin-streamer-title"><div><h2>${escapeHTML(account.name)}</h2><code>${accountCode(account.id)}</code></div>
+      <a href="${userURL(account.id)}">Account controls ↗</a></div>
+    <form action="${adminRoute}/action" method="post" class="td-admin-creator-terms">
+      ${hidden('member', account.id)}${hidden('operation', 'creator-settings')}
+      <fieldset><legend>Claim balance</legend>
+        <div class="td-admin-limit-fields">${limits.map(numberField).join('')}</div>
+        <p>${enabled ? `After <strong>${dollars(terms.dailyCents * terms.turnover)}</strong> in qualifying streamer wagers, ${terms.withdrawPercent}% of the claim balance can be withdrawn, up to ${dollars(terms.withdrawCapCents)} per claim.` : 'A zero percentage or cap keeps the claim playable only.'} Changes apply to future claims.</p>
+      </fieldset>
+      <fieldset><legend>Leaderboards and referrals</legend>
+        <div class="td-admin-limit-fields">${campaign.map(numberField).join('')}</div>
+      </fieldset>
+      <button class="td-admin-primary">Save streamer terms</button>
+    </form>
+  </section>`;
+}
+
+function streamerQueue(entries, member, now) {
+  const streamers = entries.filter(account => accountRole(account.wallet) === 'streamer');
+  const chosen = streamers.find(account => account.id === member);
+  const link = id => tabURL('streamers') + '&amp;member=' + encodeURIComponent(id);
+  const decision = (account, record, buttons) => `<form class="td-admin-decisions" action="${adminRoute}/action" method="post">
+    ${hidden('member', account.id)}${hidden('record', record.id)}${buttons.map(([operation, label]) =>
+      `<button name="operation" value="${operation}"${operation.endsWith('reject') ? '' : ' class="td-admin-primary"'}>${label}</button>`).join('')}</form>`;
+  const reviews = entries.flatMap(account => {
+    const creator = account.wallet.streamer;
+    const board = creator?.campaign;
+    const cashouts = (creator?.cashouts || []).filter(record => record.status === 'pending');
+    return [
+      ...cashouts.map(record => `<article class="td-admin-review-block"><h3>Play-credit cashout · ${dollars(record.cents)}</h3>
+        <p>${escapeHTML(account.name)} · ${readableDate(record.date)} UTC</p>
+        ${decision(account, record, [['creator-cashout-pay', 'Approve cashout'], ['creator-cashout-reject', 'Decline']])}</article>`),
+      ...(!board || !['pending', 'active'].includes(board.status) ? [] : [`<article class="td-admin-review-block">
+        <h3>Referral leaderboard · ${dollars(board.pool)}</h3>
+        <p>${escapeHTML(account.name)} · ${board.duration} days · ${board.prizes.length} prizes</p>
+        <p>Streamer contribution ${dollars(board.creatorShare)} · ThunderDraw contribution ${dollars(board.pool - board.creatorShare)}</p>
+        ${board.status === 'pending' ? decision(account, board, [['creator-campaign-approve', 'Approve and start'], ['creator-campaign-reject', 'Decline']])
+          : board.endsAt <= now ? decision(account, board, [['creator-campaign-settle', 'Credit leaderboard prizes']])
+            : `<p>Running until ${readableDate(board.endsAt)} UTC.</p>`}
+      </article>`])
+    ];
+  });
+  return `${chosen ? termsForm(chosen) : ''}
+    <section class="td-admin-section"><h2>Streamers</h2><p>Assign the Streamer role in <a href="${tabURL('users')}">Users</a>, then edit the terms here.</p>
+      ${streamers.length ? `<div class="td-admin-table"><table><thead><tr><th scope="col">Account</th><th scope="col">Daily payment</th>
+        <th scope="col">Withdrawable per claim</th><th scope="col">Commission</th><th scope="col">Manage</th></tr></thead><tbody>
+        ${streamers.map(account => {
+          const terms = streamerTerms(account.wallet);
+          return `<tr><th scope="row">${escapeHTML(account.name)}<small>${accountCode(account.id)}</small></th><td>${dollars(terms.dailyCents)}</td>
+            <td>${terms.withdrawPercent && terms.withdrawCapCents ? `${terms.withdrawPercent}% · ${dollars(terms.withdrawCapCents)} cap` : 'Playable only'}</td><td>${terms.commission}%</td><td><a href="${link(account.id)}">Edit terms</a></td></tr>`;
+        }).join('')}</tbody></table></div>` : '<p>No accounts have the Streamer role yet.</p>'}
+    </section>
+    <section class="td-admin-section"><h2>Cashout and leaderboard review</h2>${reviews.join('') || '<p>No streamer requests to review.</p>'}</section>`;
+}
+
+function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {} }) {
+  const entries = [...accounts].sort((a, b) => b.createdAt - a.createdAt);
+  const deposits = entries.flatMap(account => (account.wallet.depositClaims || []).map(claim => ({ ...claim, account })));
+  const withdrawals = entries.flatMap(account => (account.wallet.cartTransactions || [])
+    .filter(transaction => transaction.action === 'withdraw').map(transaction => ({ ...transaction, account })));
+  const now = Date.now();
+  const flags = reviewFlags(entries, now);
+  const tabs = { overview: 'Overview', cashier: 'Cashier', users: 'Users', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
+    flags: 'Flags', race: 'Races', activity: 'Admin Activity' };
+  const tab = Object.hasOwn(tabs, params.get('tab')) ? params.get('tab') : 'overview';
+  const counters = {
+    cashier: deposits.filter(record => record.status === 'pending').length + withdrawals.filter(record => record.status === 'pending').length,
+    streamers: entries.reduce((sum, entry) => {
+      const streamer = entry.wallet.streamer;
+      const board = streamer?.campaign;
+      return sum + (streamer?.cashouts?.filter(record => record.status === 'pending').length || 0)
+        + Number(board?.status === 'pending' || (board?.status === 'active' && board.endsAt <= now));
+    }, 0),
+    flags: flags.length
+  };
+  const saved = Object.hasOwn(noticeText, params.get('saved')) ? noticeText[params.get('saved')] : '';
+  let content;
+  switch (tab) {
+    case 'users': content = usersPage(entries, (params.get('q') || '').trim().slice(0, 80), params.get('member'), actor); break;
+    case 'streamers': content = streamerQueue(entries, params.get('member'), now); break;
+    case 'deposit-addresses': content = depositSettingsPage(depositsConfig); break;
+    case 'flags': content = flagsPage(flags, params.get('kind')); break;
+    case 'race': content = racePage(entries, raceJournal, { ...race, week: params.get('week'), now: Date.now(), admin: adminRoute }); break;
+    case 'activity': content = auditPage(entries); break;
+    case 'cashier': content = cashierPage(deposits, withdrawals, params.get('queue')); break;
+    default: content = `<section class="td-admin-section"><h2>Overview</h2><div class="td-admin-overview">
+      ${[['cashier', 'Cashier reviews', counters.cashier], ['streamers', 'Streamer reviews', counters.streamers],
+        ['users', 'Player accounts', entries.length], ['flags', 'Review flags', counters.flags]].map(([key, label, value]) =>
+          `<a href="${tabURL(key)}"><span>${label}</span><b>${value}</b></a>`).join('')}
+      </div></section>
+      ${auditPage(entries)}`;
+  }
+  return `<main class="td-admin">
+    <header class="td-admin-header"><img src="/bolt.webp" alt="" width="42" height="54"><div><h1>ThunderDraw Admin</h1><p>Account <code>${accountCode(actor)}</code></p></div><a href="/en/account">Back to account</a></header>
+    <div class="td-admin-workspace"><nav class="td-admin-tabs" aria-label="Admin">${Object.entries(tabs).map(([key, label]) =>
+      `<a href="${tabURL(key)}"${tab === key ? ' aria-current="page"' : ''}>${label}${counters[key] ? ` <span>${counters[key]}</span>` : ''}</a>`).join('')}</nav>
+    <div class="td-admin-content">
+    ${error ? `<p class="td-admin-alert" role="alert">${escapeHTML(error)}</p>` : saved ? `<p class="td-admin-success" role="status">${saved}</p>` : ''}
+    ${content}</div></div>
+  </main>`;
+}
+
+module.exports = { adminRoute, isAdmin, adminPage };

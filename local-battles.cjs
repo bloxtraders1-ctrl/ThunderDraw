@@ -1,0 +1,129 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { validate, makeBattle, seatCount, speeds, formats } = require('./battle-engine.cjs');
+const fairness = require('./fairness.cjs');
+const { parseBorrow, cashTerms } = require('./borrow.cjs');
+
+module.exports = function localBattles(catalog, previousPrices) {
+  const file = path.join(__dirname, 'local-battles.json');
+  const hasSavedRooms = fs.existsSync(file);
+  const saved = hasSavedRooms ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+  const legacyTime = saved.reduce((earliest, room) => Math.min(earliest, room.createdAt ?? earliest),
+    hasSavedRooms ? Math.min(Date.now(), fs.statSync(file).mtimeMs) : Date.now());
+  let rooms = saved.map((room, index) => {
+    const createdAt = room.createdAt ?? Math.floor(legacyTime) - index - 1;
+    const config = room.config.mode === 'Crazy' ? { ...room.config, mode: 'Jackpot', inverted: true } : room.config;
+    return { ...room, config, createdAt };
+  });
+  let newestCreatedAt = rooms.reduce((newest, room) => Math.max(newest, room.createdAt), 0);
+  const packs = new Map(catalog.filter(pack => pack.weight > 0 && Number.isSafeInteger(pack.cents))
+    .map(pack => [pack.id, pack]));
+  const find = id => rooms.find(room => room.id === id);
+  const packPrice = (room, id) => room.packPrices?.[id]
+    ?? (room.result ? previousPrices.get(id) : undefined)
+    ?? packs.get(id).cents;
+  function save(room) {
+    const index = rooms.findIndex(item => item.id === room.id);
+    const next = index < 0 ? [room, ...rooms] : rooms.with(index, room);
+    let ordinary = 0;
+    const retained = next.filter(item => item.sponsorship || ++ordinary <= 50);
+    fs.writeFileSync(file + '.tmp', JSON.stringify(retained));
+    fs.renameSync(file + '.tmp',file);
+    rooms = retained;
+    return room;
+  }
+  function prepareRoom(config, lineup, ownerId, agreement, id = randomUUID(), borrow = 0) {
+    newestCreatedAt = Math.max(Date.now(), newestCreatedAt + 1);
+    return { id, config, lineup, result: null, createdAt: newestCreatedAt, ownerId, agreement, borrow,
+      fairnessTicket: fairness.commitment('battle') };
+  }
+  function quote(config, borrow = 0) {
+    const settings = validate(config, packs);
+    const lineup = settings.ids.map(id => {
+      const { name, cents, cover } = packs.get(id);
+      return { id, name, cents, cover };
+    });
+    const stake = lineup.reduce((total, item) => total + item.cents, 0);
+    return { settings, lineup, stake, borrow, pay: cashTerms(stake, 0, borrow).stake };
+  }
+  function matchesQuote(current, saved) {
+    return current.stake === saved.stake && current.lineup.every((item, index) => item.cents === saved.lineup[index]?.cents);
+  }
+  function accept(suggestion, callerId, ownerId, id) {
+    const existing = find(id);
+    if (existing) return existing;
+    const current = quote(suggestion.settings);
+    if (!matchesQuote(current, suggestion)) return { error: 'Pack prices changed. Ask for a new suggestion.' };
+    const { caller, commission, stake, lineup } = suggestion;
+    return save(prepareRoom(current.settings, lineup.map(item => item.name), ownerId, { callerId, caller, commission, stake, lineup }, id,
+      suggestion.borrow ?? 0));
+  }
+  function draft(body, requestedMode) {
+    const params = new URLSearchParams(body);
+    const ids = [...params].filter(([key]) => /^boxs\[\d+\]$/.test(key))
+      .sort(([a],[b]) => Number(a.slice(5,-1)) - Number(b.slice(5,-1))).map(([,id]) => Number(id));
+    const num = Number(params.get('num'));
+    const format = params.get('person_team') === '1' ?
+      ({0:'2v2',1:'3v3',2:'2v2v2'})[params.get('team_size')] : 'Solo ' + num;
+    const wireMode = params.get('mode');
+    const mode = wireMode === '3' ? 'Jackpot' : wireMode === '1' ? 'Share' : wireMode === '2' ? 'Sprint' : wireMode === '0'
+      ? (requestedMode === 'Terminal' ? 'Terminal' : 'Normal') : undefined;
+    const config = validate({
+      ids, format, mode, speed:speeds[Number(params.get('fast'))],
+      inverted:params.get('type') === '1' || (mode === 'Jackpot' && requestedMode === 'Crazy'),
+      lastChance:mode === 'Terminal' || params.get('finally') === '1'
+    }, packs);
+    if (seatCount(format) !== num) throw Error('Seat count does not match the selected format.');
+    return quote(config, parseBorrow(params.get('borrow')));
+  }
+  function create(setup, ownerId, audience) {
+    return save(fromSetup(setup, ownerId, audience));
+  }
+  function fromSetup(setup, ownerId, audience = 'public', id, sponsorship) {
+    const room = prepareRoom(setup.settings, setup.lineup.map(item => item.name), ownerId, undefined, id, setup.borrow);
+    return { ...room, audience, sponsorship,
+      ...(sponsorship && { packPrices: Object.fromEntries(setup.lineup.map(pack => [pack.id, pack.cents])) }) };
+  }
+  function start(room, settle, clientSeed, playerId, divisorForSeat) {
+    if (room.result) return room;
+    const bots = Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1);
+    const packPrices = Object.fromEntries(room.config.ids.map(id => [id, packPrice(room, id)]));
+    const roll = () => {
+      const rng = fairness.open(room.fairnessTicket ?? fairness.commitment('battle'), clientSeed || room.id, Boolean(room.fairnessTicket));
+      const result = makeBattle(room.config, packs, [], rng.integer, divisorForSeat || (() => 1));
+      result.fairness = rng.proof();
+      return { result, packPrices };
+    };
+    const settled = settle ? settle(entryCost(room), roll) : roll();
+    if (settled.error) return settled;
+    return save({ ...room, bots, playerId, packPrices: settled.packPrices, result: settled.result, funding: settled.funding,
+      commissionPaid: settled.commissionPaid, borrowing: settled.borrowing });
+  }
+  function callBot(room, seat, settle, clientSeed, divisorForSeat) {
+    const bots = room.bots ?? [];
+    if (room.result || bots.includes(seat)) return room;
+    const filled = { ...room, bots: [...bots, seat].sort((a, b) => a - b) };
+    return filled.bots.length === seatCount(room.config.format) - 1 ? start(filled, settle, clientSeed, undefined, divisorForSeat) : save(filled);
+  }
+  function recreate(room, ownerId) {
+    return save({ ...prepareRoom(room.config, room.lineup, ownerId, undefined, undefined, ownerId ? room.borrow ?? 0 : 0),
+      audience: room.audience ?? 'public' });
+  }
+  function view(room) {
+    const art = Object.fromEntries([...new Set(room.config.ids)].map(id => {
+      const pack = packs.get(id);
+      const reel = pack.drops.slice().sort((a, b) => b.weight - a.weight).slice(0, 12)
+        .map(({ name, image, cents, weight }) => ({ name, image, cents, weight, chance: weight / pack.weight }));
+      return [id, { name:pack.name, cover:pack.cover, cents:packPrice(room, id), reel }];
+    }));
+    const { ownerId, playerId, fairnessTicket, agreement, commissionPaid, ...details } = room;
+    return { ...details, art, seatGroups: formats[room.config.format],
+      ...(agreement && { agreement: { caller: agreement.caller, commission: agreement.commission, stake: agreement.stake } }),
+      fairness: room.result?.fairness ?? fairness.publicProof(fairnessTicket, false) };
+  }
+  const entryCost = room => room.config.ids.reduce((total, id) => total + packPrice(room, id), 0);
+  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,quote,matchesQuote,accept,list:()=>rooms};
+};

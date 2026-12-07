@@ -1,0 +1,201 @@
+'use strict';
+
+(() => {
+  const format = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function markBalance(cents) {
+    for (const value of document.querySelectorAll('[data-wallet-balance]')) value.textContent = format.format(cents / 100);
+  }
+
+  function markAffiliateBalance(cents) {
+    for (const field of document.querySelectorAll('[data-affiliate-withdrawable]')) field.textContent = format.format(cents / 100);
+    for (const form of document.querySelectorAll('[data-affiliate-withdraw-form]')) {
+      form.elements.amount.max = (cents / 100).toFixed(2);
+      form.querySelector('button[type="submit"]').disabled = !cents || form.hasAttribute('data-withdraw-locked') || form.hasAttribute('data-withdraw-busy');
+    }
+  }
+
+  function markCashWithdrawal(cents, progress) {
+    if (!progress) return;
+    for (const bar of document.querySelectorAll('[data-wallet-progress]')) bar.value = progress.basisPoints;
+    for (const label of document.querySelectorAll('[data-wallet-progress-percent]')) label.textContent = Math.floor(progress.basisPoints / 100) + '%';
+    for (const label of document.querySelectorAll('[data-wallet-progress-left]')) {
+      const next = progress.hasRemaining ? progress.left + ' left to wager' : 'Wagering complete';
+      if (label.textContent !== next) label.textContent = next;
+    }
+    for (const breakdown of document.querySelectorAll('.td-withdraw-breakdown')) {
+      breakdown.hidden = !progress.hasRemaining;
+      for (const row of breakdown.querySelectorAll('[data-wallet-progress-source]')) {
+        const amount = progress.bySource[row.dataset.walletProgressSource];
+        row.hidden = !amount;
+        row.querySelector('dd').textContent = amount || '';
+      }
+    }
+    for (const form of document.querySelectorAll('[data-cash-withdraw-form]')) {
+      form.elements.amount.max = (cents / 100).toFixed(2);
+      form.toggleAttribute('data-withdraw-locked', !progress.allowed);
+      form.querySelector('button[type="submit"]').disabled = !progress.allowed || form.hasAttribute('data-withdraw-busy');
+    }
+  }
+
+  function viewWallet(panel, name) {
+    for (const view of panel.querySelectorAll('[data-wallet-view]')) view.hidden = view.dataset.walletView !== name;
+    for (const tab of panel.querySelectorAll('[data-wallet-tab]')) {
+      if (tab.dataset.walletTab === name) tab.setAttribute('aria-current', 'true');
+      else tab.removeAttribute('aria-current');
+    }
+    if (name === 'withdraw') void readWallet();
+  }
+
+  function markDepositOffer(form) {
+    const tiers = JSON.parse(form.dataset.bonusTiers);
+    const enabled = form.elements.depositType.value === 'bonus';
+    form.querySelector('[data-deposit-offer-details]').hidden = !enabled;
+    const input = form.elements.amount;
+    const quote = form.querySelector('[data-deposit-bonus-quote]');
+    input.min = enabled ? (tiers[0].minimum / 100).toFixed(2) : '5.00';
+    quote.hidden = !enabled;
+    if (!enabled) return;
+    const cents = Math.round(input.valueAsNumber * 100);
+    const tier = input.validity.valid && tiers.findLast(({ minimum }) => cents >= minimum);
+    if (!tier) {
+      quote.textContent = 'Enter an eligible deposit amount to see your bonus and required wagering.';
+      return;
+    }
+    const award = Math.min(tier.cap ?? Infinity, Math.floor(cents * tier.rate / 100));
+    const required = Math.ceil(cents * tier.wagering / 100);
+    quote.textContent = '$' + format.format(award / 100) + ' bonus on approval · $' + format.format(required / 100) +
+      ' qualifying wagering required (' + tier.wagering / 100 + '× the deposit).';
+  }
+
+  document.addEventListener('click', event => {
+    const plain = !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+    const opener = event.target.closest('[data-open-deposit]');
+    if (opener && plain) {
+      const dialog = document.getElementById('td-deposit');
+      if (dialog?.showModal) {
+        event.preventDefault();
+        viewWallet(dialog, opener.dataset.openDeposit || 'deposit');
+        if (!dialog.open) dialog.showModal();
+      }
+    }
+    const tab = event.target.closest('[data-wallet-tab]');
+    if (tab && plain) {
+      event.preventDefault();
+      viewWallet(tab.closest('.td-deposit-panel'), tab.dataset.walletTab);
+    }
+    if (event.target.matches('.td-deposit-dialog')) event.target.close();
+    const close = event.target.closest('[data-close-deposit]');
+    if (close) close.closest('dialog').close();
+  });
+
+  document.addEventListener('change', event => {
+    const input = event.target;
+    if (input.matches('[data-deposit-choice]')) {
+      markDepositOffer(input.form);
+      return;
+    }
+    if (input.matches('[data-withdraw-network]')) {
+      const tag = input.form.elements.tag;
+      tag.disabled = !input.value.startsWith('XRP|');
+      input.form.querySelector('[data-withdraw-tag]').hidden = tag.disabled;
+      if (tag.disabled) tag.value = '';
+      return;
+    }
+    if (!input.matches('[data-deposit-currency], [data-deposit-network]')) return;
+    const network = input.form.elements.network;
+    if (input.matches('[data-deposit-currency]')) {
+      for (const option of network.options) option.disabled = option.hidden = option.dataset.currency !== input.value;
+      network.selectedIndex = Array.from(network.options).findIndex(option => !option.disabled);
+      for (const icon of input.form.querySelectorAll('[data-wallet-asset]')) icon.hidden = icon.dataset.walletAsset !== input.value;
+    }
+    for (const icon of input.form.querySelectorAll('[data-wallet-network]')) icon.hidden = icon.dataset.walletNetwork !== network.value;
+    const choice = network.options[network.selectedIndex];
+    input.form.querySelector('[data-receiving-address]').value = choice.dataset.address;
+    input.form.querySelector('[data-deposit-route]').textContent = choice.dataset.currency + ' on ' + network.value;
+    input.form.querySelector('[data-xrp-deposit-note]').hidden = choice.dataset.currency !== 'XRP';
+  });
+
+  document.addEventListener('input', event => {
+    const input = event.target;
+    if (input.matches('[data-bonus-tiers] input[name="amount"]')) markDepositOffer(input.form);
+  });
+  window.addEventListener('pageshow', () => {
+    for (const form of document.querySelectorAll('[data-bonus-tiers]')) markDepositOffer(form);
+  });
+
+  document.addEventListener('submit', async event => {
+    const form = event.target;
+    const cash = form.matches('[data-cash-withdraw-form]');
+    const withdrawal = cash || form.matches('[data-affiliate-withdraw-form]');
+    if (!withdrawal && !form.matches('[data-deposit-form]')) return;
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    if (button.disabled) return;
+    const status = form.querySelector(cash ? '[data-cash-withdraw-status]' : withdrawal ? '[data-affiliate-withdraw-status]' : '[data-deposit-status]');
+    const action = withdrawal ? 'withdrawal' : 'deposit';
+    button.disabled = true;
+    if (withdrawal) form.setAttribute('data-withdraw-busy', '');
+    status.textContent = 'Submitting ' + action + '…';
+    status.removeAttribute('data-error');
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: new URLSearchParams(new FormData(form))
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || 'The ' + action + ' could not be submitted.');
+      form.elements.amount.value = '';
+      if (withdrawal) {
+        ++update;
+        form.elements.id.value = crypto.randomUUID();
+        markAffiliateBalance(result.affiliateWithdrawableCents);
+        markCashWithdrawal(result.balanceCents, result.withdrawal);
+        window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: result.balanceCents }));
+        status.textContent = 'Withdrawal requested. Check Payment history for its status.';
+      } else {
+        form.elements.reference.value = '';
+        if (form.hasAttribute('data-bonus-tiers')) markDepositOffer(form);
+        status.textContent = result.status === 'approved' ? 'This transfer has already been credited.'
+          : result.bonus ? 'Deposit submitted. Your $' + format.format(result.bonus.cents / 100) + ' bonus will credit on approval.'
+          : 'Deposit submitted for review. Check Payment history for its status.';
+      }
+    } catch (error) {
+      status.setAttribute('data-error', '');
+      status.textContent = error.message || 'The ' + action + ' could not be submitted.';
+      if (cash) void readWallet();
+    } finally {
+      if (withdrawal) {
+        form.removeAttribute('data-withdraw-busy');
+        for (const key of ['otp', 'transactionPassword']) {
+          if (form.elements[key]) form.elements[key].value = '';
+        }
+      }
+      button.disabled = withdrawal && (Number(form.elements.amount.max) <= 0 || form.hasAttribute('data-withdraw-locked'));
+    }
+  });
+
+  let update = 0;
+  async function readWallet() {
+    const current = ++update;
+    try {
+      const response = await fetch('/api/account/wallet', { cache: 'no-store' });
+      if (!response.ok) return;
+      const wallet = await response.json();
+      if (current !== update) return;
+      markBalance(wallet.cashBalanceCents);
+      markAffiliateBalance(wallet.affiliateWithdrawableCents);
+      markCashWithdrawal(wallet.cashBalanceCents, wallet.withdrawal);
+      for (const [attribute, value] of [['data-playable-balance', wallet.balanceCents], ['data-credit-balance', wallet.creditCents]]) {
+        for (const field of document.querySelectorAll('[' + attribute + ']')) field.textContent = format.format(value / 100);
+      }
+    } catch {}
+  }
+  function refresh(event) {
+    const funded = document.querySelector('[data-playable-balance]');
+    const hasBalance = Number.isSafeInteger(event.detail);
+    if (!funded && hasBalance) markBalance(event.detail);
+    if (!hasBalance || funded || document.querySelector('dialog[open] [data-wallet-view="withdraw"]:not([hidden]), .td-wallet-page [data-wallet-view="withdraw"]:not([hidden])')) void readWallet();
+  }
+  for (const eventName of ['td:game-balance', 'td:wallet-balance']) window.addEventListener(eventName, refresh);
+})();

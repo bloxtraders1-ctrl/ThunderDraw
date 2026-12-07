@@ -1,0 +1,10 @@
+/* Payment availability notice; no fixed bottom bar. */
+.td-staging-notice{display:block;padding:6px 12px;background:#192b37;color:#e4f1f8;font:600 12px/1.4 system-ui,sans-serif;text-align:center;border-bottom:1px solid #395365;box-sizing:border-box}
+/* Captured pages reserve the fixed header's height inside their original shell. */
+body[data-td-captured] > .td-staging-notice {
+  position: relative;
+  inset-block-start: var(--td-header-height);
+  z-index: 1;
+}
+.td-staging-wallet{padding:24px;line-height:1.6;color:#e4f1f8}
+@media(max-width:480px){.td-staging-notice{font-size:11px;padding:5px 7px}}

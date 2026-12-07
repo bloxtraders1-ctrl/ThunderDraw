@@ -1,0 +1,111 @@
+{
+  "savedResponses": 56,
+  "bytes": 2295130,
+  "events": [
+    {
+      "step": "battle-lobby",
+      "route": "/en/case-battles",
+      "status": "saved"
+    },
+    {
+      "step": "create-battle",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Classic",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Share",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Sprint",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "mode-Jackpot",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-2 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-3 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-4 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-6 Players",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-2v2",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-2v2v2",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "format-3v3",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "modifier-Last Chance",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "modifier-Inverted",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "speed-Normal speed",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "speed-Fast spin",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "speed-Turbo spin",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "add-pack",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "manual-1796075980543",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    },
+    {
+      "step": "manual-1796075981884",
+      "route": "/en/case-battles/create",
+      "status": "saved"
+    }
+  ]
+}
