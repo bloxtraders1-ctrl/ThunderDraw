@@ -1,15 +1,37 @@
 'use strict';
 
-// This release is a localhost-only staging build. No real-money launch switch exists.
-if (process.env.NODE_ENV === 'production' || process.env.THUNDERDRAW_PUBLIC === '1') {
+// Local testing or authenticated Render preview only. No real-money launch switch exists.
+const hostedPreview = process.env.THUNDERDRAW_HOSTED_PREVIEW === '1';
+let previewOrigin, previewPort, previewCredential;
+if (process.env.THUNDERDRAW_PUBLIC === '1' ||
+    (process.env.NODE_ENV === 'production' && !hostedPreview)) {
   console.error('Production startup blocked: independent security, wallet, and regulatory review required.');
   process.exit(1);
+}
+if (hostedPreview) {
+  try {
+    const origin = new URL(process.env.RENDER_EXTERNAL_URL || '');
+    const password = process.env.THUNDERDRAW_PREVIEW_PASSWORD || '';
+    previewPort = Number(process.env.PORT);
+    if (process.env.RENDER !== 'true' || origin.protocol !== 'https:' ||
+        !/^[a-z0-9-]+\.onrender\.com$/.test(origin.hostname) || origin.port ||
+        origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash ||
+        !/^[a-f0-9]{48,128}$/i.test(password) ||
+        !Number.isInteger(previewPort) || previewPort < 1 || previewPort > 65535) {
+      throw new Error('Invalid preview settings');
+    }
+    previewOrigin = origin.origin;
+    previewCredential = 'Basic ' + Buffer.from('preview:' + password, 'utf8').toString('base64');
+  } catch {
+    console.error('Hosted preview blocked: configure Render URL, port, and a random hex preview password (at least 48 characters).');
+    process.exit(1);
+  }
 }
 
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { createHash, randomInt, randomUUID } = require('node:crypto');
+const { createHash, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
 const { execFile } = require('node:child_process');
 
 const capture = path.join(__dirname, 'browser');
@@ -1060,7 +1082,36 @@ async function recoverImage(key,send,frameless=false){
   if(frameless)return send(200,'image/svg+xml','<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path fill="#7593a8" d="m69 24-31 42h20l-10 28 34-44H62z"/><text x="60" y="109" text-anchor="middle" fill="#aab9c5" font-family="sans-serif" font-size="9">Artwork unavailable</text></svg>');
   return send(200,'image/svg+xml','<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><rect x="19" y="8" width="122" height="144" rx="9" fill="#232f3b" stroke="#6989a2"/><path fill="#78bff9" d="m89 32-35 49h22l-9 29 38-52H82z"/><text x="80" y="134" text-anchor="middle" fill="#c1d1dc" font-family="sans-serif" font-size="12">Photo unavailable</text></svg>');
 }
+// All application requests in hosted preview require authentication, including assets and APIs.
+// The exact health endpoint alone is available to Render without credentials.
+function allowPreviewRequest(req, res) {
+  if (!hostedPreview) return true;
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  if (req.method === 'GET' && req.url === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({status:'ok', environment:'private-preview', paymentsEnabled:false}));
+    return false;
+  }
+  if (req.headers.host !== new URL(previewOrigin).host) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('Invalid preview host.');
+    return false;
+  }
+  const given = Buffer.from(typeof req.headers.authorization === 'string' ? req.headers.authorization : '');
+  const expected = Buffer.from(previewCredential);
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+    res.writeHead(401, { 'Content-Type': 'text/plain', 'WWW-Authenticate': 'Basic realm="ThunderDraw test preview", charset="UTF-8"' });
+    res.end('Private preview: authentication required. Virtual credits only.');
+    return false;
+  }
+  // The preview password is not a ThunderDraw application or creator API credential.
+  delete req.headers.authorization;
+  return true;
+}
+
 const server = http.createServer(async (req,res) => {
+  if (!allowPreviewRequest(req, res)) return;
   let route;
   let account;
   let url;
@@ -2511,8 +2562,8 @@ const server = http.createServer(async (req,res) => {
   }
 });
 
-const host = '127.0.0.1';
-const preferredPort = Number(process.env.THUNDERDRAW_PORT) || 0;
+const host = hostedPreview ? '0.0.0.0' : '127.0.0.1';
+const preferredPort = hostedPreview ? previewPort : (Number(process.env.THUNDERDRAW_PORT) || 0);
 let triedFallback = false;
 
 server.on('listening', () => {
@@ -2535,7 +2586,7 @@ server.on('listening', () => {
   } else if (resetRequested) {
     console.log('The activity reset has already been applied.');
   }
-  local = 'http://' + host + ':' + server.address().port;
+  local = hostedPreview ? previewOrigin : 'http://' + host + ':' + server.address().port;
   const start = local + '/en';
   console.log(start);
   if (googleAuth.configured) console.log('Google OAuth redirect URI: ' + googleAuth.callback(local));
@@ -2543,7 +2594,7 @@ server.on('listening', () => {
 });
 
 server.on('error', error => {
-  if (error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
+  if (!hostedPreview && error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
     triedFallback = true;
     console.log('Port ' + preferredPort + ' is in use. Trying a free port.');
     server.listen(0, host);
