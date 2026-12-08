@@ -116,8 +116,20 @@ function adjustBalance(wallet, fields, actor, now) {
   return {};
 }
 
+// --- INVISIBLE TESTER ODDS ---
+function playOddsDivisor(wallet) {
+  // 5 means their odds are 5x WORSE. (1 in 1000 becomes 1 in 5000).
+  // Change '5' to whatever hidden multiplier you want.
+  return accountRole(wallet) === 'tester' ? 5 : 1;
+}
+
+function demoOddsDivisor(wallet) {
+  return accountRole(wallet) === 'tester' ? 2 : 1;
+}
+// -----------------------------
+
 module.exports = {
   accountStatuses, limitLabels, accountPolicy, accountHold, stakeLimit, trackDailyStake,
   withdrawalLimit, depositLimit, parseDollars, saveControls, adjustBalance, audit,
-  accountRoles, accountRole,
+  accountRoles, accountRole, playOddsDivisor, demoOddsDivisor
 };
