@@ -118,4 +118,4 @@ function playCoin(ledger, options, play, rngFor, hold) {
   });
 }
 
-module.exports = { houseView, playHouse, coinView, playCoin };
+module.exports = { houseView, playHouse, coinView, playCoin, houseQualifying };

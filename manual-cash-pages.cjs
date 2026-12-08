@@ -31,7 +31,7 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
   const formId = dialog ? 'td-dialog-crypto' : 'td-page-crypto';
   const choices = methods(addresses);
   const first = choices[0];
-  const assets = Object.keys(addresses);
+  const assets = [...new Set(choices.map(choice => choice.asset))];
   const tiers = bonusAvailable ? offerTiers(isVip(securityWallet)) : [];
   const payoutOptions = choices.map(({ asset, network }) =>
     `<option value="${text(asset + ':' + network)}">${text(asset)} · ${text(network)}</option>`).join('');
@@ -98,8 +98,8 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
             `<option data-currency="${text(asset)}" data-address="${text(address)}"${asset === first.asset ? '' : ' hidden disabled'}>${text(network)}</option>`).join('')}</select>
         </span></label>
         <div class="td-deposit-address" data-payment-copy>
-          <label>Receiving address<input readonly name="receivingAddress" data-payment-value data-receiving-address value="${text(first.address)}"></label>
-          <button type="button" data-copy-payment>Copy address</button>
+          <label>Receiving address<input readonly name="receivingAddress" data-payment-value data-receiving-address value=""></label>
+          <button type="button" data-copy-payment disabled>Copy address</button>
           <p class="td-deposit-preview">Send only <strong data-deposit-route>${text(first.asset)} on ${text(first.network)}</strong> to this address.</p>
         </div>
         <label>Transaction ID<input name="reference" required maxlength="88" autocomplete="off" spellcheck="false" placeholder="Paste the transaction ID"></label>
@@ -107,7 +107,7 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
           <input name="amount" type="number" required min="${(minDeposit / 100).toFixed(2)}" step="0.01" inputmode="decimal" placeholder="Enter the USD amount">
           <span>USD</span></span></label>
         <p class="td-deposit-preview">After submitting, track the request in <a href="/en/wallet?tab=history" data-open-deposit="history">Payment history</a>.</p>
-        <button class="td-deposit-submit" type="submit">Submit for review</button>
+        <button class="td-deposit-submit" type="submit" disabled>Submit for review</button>
         <p class="td-deposit-status" data-manual-wallet-status role="status"${error && active === 'deposit' ? ' data-error' : ''}>${active === 'deposit' ? text(message) : ''}</p>
       </form>` : '<p class="td-deposit-status" data-deposit-content="crypto" role="status">No receiving addresses are currently available.</p>'}
       ${promoAvailable ? `<form class="td-deposit-form" method="post" action="/auth/promo-code" data-promo-claim
@@ -183,6 +183,7 @@ function cashQueuePage(rows, url, findAccount, reserve) {
   return `<section class="td-admin-section"><h2>Cashier</h2>
   ${reserve ? `<article class="td-admin-record"><h3>Game reserve</h3>
     <p>Available for payouts and bonuses <strong>${money(reserve.available)}</strong></p>
+    <p>Held for active game liabilities <strong>${money(reserve.held ?? 0)}</strong></p>
     <p>Your playable Wallet <strong>${money(reserve.wallet)}</strong></p>
     ${reserve.moved ? '<p role="status">Reserve updated.</p>' : ''}
     <form method="post" action="${text(url)}/action">

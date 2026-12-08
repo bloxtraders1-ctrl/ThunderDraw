@@ -9,6 +9,7 @@ const { racePage } = require('./race-page.cjs');
 const { streamerTerms } = require('./streamer.cjs');
 const { minimumClaimTurnover } = require('./streamer-funding.cjs');
 const { depositAddresses } = require('./wallet-deposit.cjs');
+const { progression, formatWager } = require('./levels.cjs');
 
 const adminRoute = '/Noope-admin';
 const hosted = process.env.RENDER === 'true' || Boolean(process.env.THUNDERDRAW_PUBLIC_ORIGIN) || process.env.NODE_ENV === 'production';
@@ -121,7 +122,14 @@ function userDetail(account, actor) {
   const role = accountRole(account.wallet);
   const bounty = vip.currentBounty(account.wallet, Date.now());
   return `<section class="td-admin-section">
-    <h2>${escapeHTML(account.name)}</h2><p><code>${accountCode(account.id)}</code> · ${dollars(account.wallet.balanceCents)} balance</p>
+    <h2>${escapeHTML(account.name)}</h2><p><code>${accountCode(account.id)}</code> · ${account.wallet.cashWalletUnavailable ? 'Cash wallet unavailable' : dollars(account.wallet.balanceCents) + ' available'}</p>
+    ${account.wallet.cashStats ? `<dl><dt>Reserved withdrawals</dt><dd>${dollars(account.wallet.cashStats.reserved)}</dd>
+      <dt>Total cash stakes</dt><dd>${dollars(account.wallet.cashStats.stakes)}</dd>
+      <dt>Qualifying wager</dt><dd>${formatWager(progression(account.wallet).wagered, true)}</dd>
+      <dt>Approved deposits</dt><dd>${dollars(account.wallet.cashStats.deposits)}</dd>
+      <dt>Withdrawals sent</dt><dd>${dollars(account.wallet.cashStats.withdrawals)}</dd>
+      <dt>Remaining turnover</dt><dd>${dollars(account.wallet.cashStats.remaining)}</dd></dl>
+      ${account.wallet.cashStats.incomplete ? '<p>Some historical receipts could not be classified; qualifying totals may be incomplete.</p>' : ''}` : ''}
     <div class="td-admin-user-forms">
       <form method="post" action="${adminRoute}/action">
         <h3>Account status and limits</h3>
@@ -137,14 +145,15 @@ function userDetail(account, actor) {
           `<label>${label}<input type="number" name="${key}" min="0" max="1000000" step="0.01" value="${limits?.[key] == null ? '' : (limits[key] / 100).toFixed(2)}"></label>`).join('')}</div>
         <button class="td-admin-primary">Save controls</button>
       </form>
-      <form method="post" action="${adminRoute}/action">
+      ${hosted ? `<section><h3>Balance adjustments</h3>
+        <p>Cash adjustments require a funded, audited ledger correction. Use Cashier to approve verified deposits or review withdrawals. Legacy balance adjustments are disabled.</p></section>` : `      <form method="post" action="${adminRoute}/action">
         <h3>Adjust balance</h3>
         ${hidden('operation', 'adjust')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
         <label>Adjustment (USD)<input type="number" name="amount" min="-1000000" max="1000000" step="0.01" required></label>
         <p>Enter a positive amount to add funds or a negative amount to deduct funds.</p>
         <label>Reason<input type="text" name="reason" minlength="3" maxlength="160" required></label>
         <button class="td-admin-secondary">Apply adjustment</button>
-      </form>
+      </form>`}
       ${vip.isVip(account.wallet) ? `<form method="post" action="${adminRoute}/action">
         <h3>VIP perks</h3>${hidden('operation', 'vip-settings')}${hidden('member', account.id)}
         <label>Monthly lossback (%)<input name="lossback" type="number" min="0" max="20" step="1" value="${vip.settings(account.wallet).lossback}" required></label>
@@ -176,12 +185,16 @@ function usersPage(entries, query, member, actor) {
         <input type="search" name="q" aria-label="Search by name or account ID" placeholder="Search by name or account ID" maxlength="80" value="${escapeHTML(query)}">
         <button class="td-admin-secondary">Search</button></form>
       ${matches.length ? `<div class="td-admin-table"><table>
-        <thead><tr><th scope="col">Display name</th><th scope="col">Account ID</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Balance</th><th scope="col">Pack results</th><th scope="col">Manage</th></tr></thead>
+        <thead><tr><th scope="col">Display name</th><th scope="col">Account ID</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col">Balance</th><th scope="col">Cash wager</th><th scope="col">Qualifying wager</th><th scope="col">Deposits</th><th scope="col">Withdrawals</th><th scope="col">Pack results</th><th scope="col">Manage</th></tr></thead>
         <tbody>${matches.map(account => {
           const { status } = accountPolicy(account.wallet);
           return `<tr><th scope="row">${escapeHTML(account.name)}</th><td>${accountCode(account.id)}</td><td>${accountRoles[accountRole(account.wallet)]}</td>
-            <td>${statusBadge(status, accountStatuses[status])}</td><td>${dollars(account.wallet.balanceCents)}</td>
-            <td>${(account.wallet.packHistory || []).length}</td><td><a href="${userURL(account.id)}">Manage</a></td></tr>`;
+            <td>${statusBadge(status, accountStatuses[status])}</td><td>${account.wallet.cashWalletUnavailable ? 'Unavailable' : dollars(account.wallet.balanceCents)}</td>
+            <td>${account.wallet.cashStats ? dollars(account.wallet.cashStats.stakes) : '—'}</td>
+            <td>${formatWager(progression(account.wallet).wagered, true)}</td>
+            <td>${account.wallet.cashStats ? dollars(account.wallet.cashStats.deposits) : '—'}</td>
+            <td>${account.wallet.cashStats ? dollars(account.wallet.cashStats.withdrawals) : '—'}</td>
+            <td>${account.wallet.cashStats?.packs ?? (account.wallet.packHistory || []).length}</td><td><a href="${userURL(account.id)}">Manage</a></td></tr>`;
         }).join('')}</tbody></table></div>` : '<p>No matching users.</p>'}</section>`;
 }
 

@@ -80,6 +80,7 @@ const { createLiveChat, chatAccess, trackChatWager, chatWagerWindow } = require(
 const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('./chat-players.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const cashGames = require('./cash-games.cjs');
+const { cashActivityView } = require('./cash-activity-view.cjs');
 const enrolments = new Map();
 const dataDirectory = runtimePath || __dirname;
 let cashLedgerModule;
@@ -207,7 +208,7 @@ const rewardPacks = rewardPackLadder(catalog).map(withFreePackOdds);
 const openRequestId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const raceEntries = (publicView = false) => profiles.list().map(account => ({
   ...account, name: publicView && account.privateProfile ? 'Private player' : account.name,
-  wallet: readLocalWallet(accountWalletPath(account.id))
+  wallet: cashStatsWallet(readLocalWallet(accountWalletPath(account.id)), account, 0)
 }));
 const readRaceJournal = file => readLocalWallet(file)[file === monthlyRaceFile ? 'months' : 'weeks'] || {};
 function readLocalWallet(walletPath) {
@@ -253,11 +254,41 @@ function cashAction(account, wallet, game, id, settings) {
     signature: JSON.stringify(settings), maxStake, dailyStake };
 }
 
+function cashStatsWallet(wallet, account, cutoff = 0) {
+  if (!hostedDemoOnly) return wallet;
+  if (!cashLedger) return { ...wallet, cashWalletUnavailable: true, balanceCents: 0,
+    wageredExactCents: '0', raceWeeks: {}, raceMonths: {}, chatPlayHistory: undefined, chatPlayStats: undefined };
+  const activity = cashActivityView(cashLedger.activityRows(account.id), wagering.wagerCredit,
+    cashGames.houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff);
+  const funds = cashLedger.balance(account.id);
+  return { ...wallet, ...activity, balanceCents: funds.available, cashWalletUnavailable: false,
+    cashStats: { ...activity.cashStats, ...cashLedger.paymentTotals(account.id),
+      reserved: funds.reserved, remaining: cashLedger.bonusRemaining(account.id) } };
+}
+
 function profileWallet(wallet, account) {
   const view = launchHistoryStart ? { ...wallet, launchHistoryStart } : wallet;
-  if (!hostedDemoOnly) return view;
-  return { ...view, balanceCents: cashLedger?.balance(account.id).available ?? 0,
-    cashWalletUnavailable: !cashLedger };
+  return cashStatsWallet(view, account);
+}
+
+function publicCashDrops() {
+  if (!cashLedger) return [];
+  return cashLedger.recentPackDrops(launchHistoryStart || 0).flatMap(row => {
+    let drop;
+    try { drop = JSON.parse(row.result); } catch { return []; }
+    const pack = displayById.get(String(drop.packId));
+    if (!pack || typeof drop.name !== 'string' || typeof drop.image !== 'string') return [];
+    const bean = (row.payout / 100).toFixed(2);
+    // No account IDs, private profile names, balances or transaction references are public.
+    const opaque = createHash('sha256').update(row.id).digest().readUInt32BE(0);
+    return [{ id: opaque, user_id: 0, status: 2, box_id: pack.id, steam_id: opaque,
+      award_id: opaque, from: 'box', type: null, bean,
+      created_at: new Date(row.created_at).toISOString().slice(0,19).replace('T',' '),
+      awards: { id: opaque, name: drop.name, cover: drop.image, bean,
+        is_shop: 0, is_lucky: 0, is_cash: 1, is_person: 0 }, box_award: [],
+      box: { id: pack.id, name: pack.name, cover: pack.cover, bean: (row.stake / 100).toFixed(2) },
+      user: { id: 0, name: 'Player', avatar: '', vip: 0 } }];
+  });
 }
 
 function mainWithdrawalStatus(wallet) {
@@ -327,7 +358,7 @@ const chatPlayers = createChatPlayers(profiles.list, account => {
   const role = isAdmin(account, profiles.list) ? 'Admin' : accountRole(wallet) === 'streamer' ? 'Creator' : null;
   return { wallet, role, avatar: profile?.avatar, referredBy: profile?.referredBy,
     photo: fs.existsSync(path.join(accountsDirectory, account.id + '.avatar')) };
-});
+}, (wallet, account) => cashStatsWallet(wallet, account));
 
 const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) =>
   updateLocalWallet(accountWalletPath(id), wallet => {
@@ -1363,7 +1394,7 @@ const server = http.createServer(async (req,res) => {
         const rows = cashLedger?.pendingManual();
         const cashQueue = rows && { count: rows.length,
           html: params.get('tab') === 'cashier' ? cashQueuePage(rows, adminRoute, profiles.get,
-            requester.id === cashTreasuryId ? { available: cashLedger.balance(cashLedgerModule.gameReserveAccount).available,
+            requester.id === cashTreasuryId ? { ...cashLedger.reserveOverview(),
               wallet: cashLedger.balance(requester.id).available, moved: params.get('reserve') === 'updated' } : null) : '' };
         const promoCodes = params.get('tab') === 'promo-codes'
           ? promoAdminPage(cashLedger?.listPromos(), adminRoute) : '';
@@ -2993,6 +3024,9 @@ const server = http.createServer(async (req,res) => {
       return json(list);
     }
     if (variant==='rsc' && !entry && req.method==='GET') return send(204,'text/plain','');
+    if (hostedDemoOnly && remote.host === apiHost && remote.pathname === '/api/box/record2') {
+      return json({ code: 100000, message: '', data: publicCashDrops() });
+    }
     if (launchHistoryStart && remote.host === apiHost && ['/api/box/record2', '/api/fight/bestRecord'].includes(remote.pathname)) {
       return json({ code: 100000, message: '', data: [] });
     }

@@ -128,37 +128,76 @@
     openWallet(tab);
   }
 
+  function syncDeposit(form, resetNetwork = false) {
+    const currency = form.querySelector('[data-deposit-currency]');
+    const network = form.querySelector('[data-deposit-network]');
+    const address = form.querySelector('[data-receiving-address]');
+    if (!currency || !network || !address) return false;
+    for (const option of network.options) {
+      option.disabled = option.hidden = option.dataset.currency !== currency.value || !option.dataset.address;
+    }
+    if (resetNetwork || !network.selectedOptions[0] || network.selectedOptions[0].disabled) {
+      network.selectedIndex = Array.from(network.options).findIndex(option => !option.disabled);
+    }
+    const choice = network.selectedOptions[0];
+    const valid = Boolean(choice && !choice.disabled && choice.dataset.currency === currency.value && choice.dataset.address);
+    address.value = valid ? choice.dataset.address : '';
+    for (const icon of form.querySelectorAll('[data-wallet-asset]')) icon.hidden = icon.dataset.walletAsset !== currency.value;
+    for (const icon of form.querySelectorAll('[data-wallet-network]')) {
+      icon.hidden = !valid || icon.dataset.walletNetwork !== network.value ||
+        Boolean(icon.dataset.networkAsset && icon.dataset.networkAsset !== currency.value);
+    }
+    const label = form.querySelector('[data-deposit-route]');
+    if (label) label.textContent = valid ? currency.value + ' on ' + network.value : 'No available network';
+    const xrpNote = form.querySelector('[data-xrp-deposit-note]');
+    if (xrpNote) xrpNote.hidden = !valid || currency.value !== 'XRP';
+    const copy = form.querySelector('[data-copy-payment]');
+    const submit = form.querySelector('button[type="submit"]');
+    if (copy) copy.disabled = !valid;
+    if (submit) submit.disabled = !valid;
+    return valid;
+  }
+
+  function initDepositForms() {
+    for (const form of document.querySelectorAll('[data-manual-wallet-form="deposit"]')) syncDeposit(form);
+  }
+  initDepositForms();
+  window.addEventListener('pageshow', initDepositForms);
   document.addEventListener('change', event => {
     const input = event.target;
+    if (input.matches('[data-deposit-currency], [data-deposit-network]')) {
+      syncDeposit(input.form, input.matches('[data-deposit-currency]'));
+      return;
+    }
     if (input.matches('[data-deposit-choice]')) {
       viewWallet(input.closest('.td-deposit-panel'), 'deposit');
-      markDepositOffer(input.form);
+      if (input.form?.dataset.bonusTiers) markDepositOffer(input.form);
       return;
     }
     if (input.matches('[data-withdraw-network]')) {
       const tag = input.form.elements.tag;
+      if (!tag) return;
       tag.disabled = !input.value.startsWith('XRP|');
       input.form.querySelector('[data-withdraw-tag]').hidden = tag.disabled;
       if (tag.disabled) tag.value = '';
-      return;
     }
-    if (!input.matches('[data-deposit-currency], [data-deposit-network]')) return;
-    const network = input.form.elements.network;
-    if (input.matches('[data-deposit-currency]')) {
-      for (const option of network.options) option.disabled = option.hidden = option.dataset.currency !== input.value;
-      network.selectedIndex = Array.from(network.options).findIndex(option => !option.disabled);
-      for (const icon of input.form.querySelectorAll('[data-wallet-asset]')) icon.hidden = icon.dataset.walletAsset !== input.value;
+  }, true);
+
+  document.addEventListener('submit', event => {
+    const form = event.target;
+    if (!form.matches('[data-manual-wallet-form="deposit"]')) return;
+    const previous = form.querySelector('[data-receiving-address]')?.value;
+    const valid = syncDeposit(form);
+    if (!valid || !previous || previous !== form.querySelector('[data-receiving-address]')?.value) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const status = form.querySelector('[data-manual-wallet-status]');
+      if (status) {
+        status.textContent = 'Review the current currency, network and address before submitting.';
+        status.setAttribute('data-error', '');
+      }
     }
-    const choice = network.options[network.selectedIndex];
-    for (const icon of input.form.querySelectorAll('[data-wallet-network]')) {
-      icon.hidden = icon.dataset.walletNetwork !== network.value ||
-        Boolean(icon.dataset.networkAsset && icon.dataset.networkAsset !== choice.dataset.currency);
-    }
-    input.form.querySelector('[data-receiving-address]').value = choice.dataset.address;
-    input.form.querySelector('[data-deposit-route]').textContent = choice.dataset.currency + ' on ' + network.value;
-    const xrpNote = input.form.querySelector('[data-xrp-deposit-note]');
-    if (xrpNote) xrpNote.hidden = choice.dataset.currency !== 'XRP';
-  });
+  }, true);
 
   document.addEventListener('input', event => {
     const input = event.target;

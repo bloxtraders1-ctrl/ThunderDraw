@@ -78,7 +78,7 @@ function restoreChatPlayHistory(wallet, sponsorshipFor = () => undefined) {
   wallet.chatPlayHistory = history;
 }
 
-function createChatPlayers(list, summary) {
+function createChatPlayers(list, summary, projectWallet = wallet => wallet) {
   const get = key => list().find(player => profileKey(player.id) === key);
   const normalize = name => String(name ?? '').normalize('NFKC').toLowerCase();
 
@@ -125,7 +125,8 @@ function createChatPlayers(list, summary) {
   }
 
   function details(account, viewer) {
-    const { role, photo, wallet, avatar, referredBy } = summary(account);
+    const { role, photo, wallet: originalWallet, avatar, referredBy } = summary(account);
+    const wallet = projectWallet(originalWallet, account);
     const { wagered } = progression(wallet);
     const { rank } = rankProgress(wagered);
     const stats = wallet.chatPlayStats;

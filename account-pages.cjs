@@ -364,11 +364,11 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
   const accountStats = route === '/en/account' ? `<section class="td-account-stats">
     <h2 class="td-account-stat-title">Account statistics</h2>
     ${statsGrid([
-      ['Packs opened', collected.length - upgrades], ['Battles completed', settledBattles],
-      ['Total deposits', '$' + credits(totalDeposits(wallet))], ['Withdrawals sent', '$' + credits(withdrawals)],
+      ['Packs opened', wallet.cashStats?.packs ?? collected.length - upgrades], ['Battles completed', wallet.cashStats?.battles ?? settledBattles],
+      ['Total deposits', '$' + credits(wallet.cashStats?.deposits ?? totalDeposits(wallet))], ['Withdrawals sent', '$' + credits(wallet.cashStats?.withdrawals ?? withdrawals)],
       ['Total qualifying wager', formatWager(wagered, true)], ['Wallet balance', wallet.cashWalletUnavailable ? 'Unavailable' : '$<span data-wallet-balance>' + credits(wallet.balanceCents) + '</span>'],
       ['Referral credits claimed', '$' + credits(wallet.affiliateClaimedCents || 0)],
-      ['Saved Originals rounds', [...(wallet.coinflip?.history || []),
+      ['Saved Originals rounds', wallet.cashStats?.originals ?? [...(wallet.coinflip?.history || []),
         ...Object.values(wallet.houseGames || {}).flatMap(game => game.history || [])]
         .filter(round => visibleHistoryDate(wallet, round.date)).length]
     ], true)}</section>` : '';

@@ -273,6 +273,19 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   const writeWelcomeClaim = db.prepare('INSERT INTO cash_welcome_claims VALUES (?, ?, ?)');
   const recentWagers = db.prepare(`SELECT stake FROM cash_plays WHERE account = ? AND created_at BETWEEN ? AND ?
     UNION ALL SELECT stake FROM cash_game_actions WHERE account = ? AND created_at BETWEEN ? AND ? AND stake > 0`);
+  const activityRows = db.prepare(`SELECT id, game, stake, payout, signature, result, created_at, 0 AS source, rowid AS seq
+      FROM cash_plays WHERE account = ?
+      UNION ALL SELECT id, game, stake, payout, signature, result, created_at, 1 AS source, rowid AS seq
+      FROM cash_game_actions WHERE account = ?
+      ORDER BY created_at, source, seq`);
+  const paymentTotals = db.prepare(`SELECT COALESCE(SUM(CASE WHEN kind='deposit' THEN cents ELSE 0 END),0) AS deposits,
+      COALESCE(SUM(CASE WHEN kind IN ('withdrawal','creator-cashout') THEN cents ELSE 0 END),0) AS withdrawals
+      FROM (SELECT kind,cents FROM cash_manual WHERE account=? AND
+        ((kind='deposit' AND status='approved') OR (kind='withdrawal' AND status='sent'))
+      UNION ALL SELECT kind,cents FROM cash_orders WHERE account=? AND status='confirmed')`);
+  const recentPackDrops = db.prepare(`SELECT account,id,stake,payout,result,created_at FROM cash_plays
+      WHERE game='packs' AND created_at >= ? ORDER BY created_at DESC,rowid DESC LIMIT 30`);
+  const reserveLiability = db.prepare('SELECT COALESCE(SUM(liability),0) AS held FROM cash_game_state WHERE treasury=?');
   const getPlay = db.prepare('SELECT * FROM cash_plays WHERE account = ? AND id = ?');
   const listPlays = db.prepare('SELECT result, created_at FROM cash_plays WHERE account = ? AND game = ? ORDER BY created_at DESC, rowid DESC LIMIT 12');
   const dailyPlays = db.prepare(`SELECT stake FROM cash_plays WHERE account = ? AND created_at >= ?
@@ -696,6 +709,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     welcomeClaim: account => JSON.parse(getWelcomeClaim.get(account)?.result ?? 'null'),
     stakedSince: (account, since, date) => recentWagers.all(account, since, date, account, since, date)
       .reduce((sum, row) => sum + BigInt(row.stake), 0n),
+    activityRows: account => activityRows.all(account, account),
+    paymentTotals: account => paymentTotals.get(account, account),
+    recentPackDrops: since => recentPackDrops.all(since),
+    reserveOverview: () => ({ ...balance(gameReserveAccount), held: reserveLiability.get(gameReserveAccount).held }),
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,
     })), close: () => db.close() };
