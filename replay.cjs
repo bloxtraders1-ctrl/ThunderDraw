@@ -1159,7 +1159,7 @@ const server = http.createServer(async (req,res) => {
           .replace('<body>', '<body data-td-site>'));
       };
       if (!adminMatch[1]) return renderAdmin(200, url.searchParams);
-      if (req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw admin panel first.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open the ThunderDraw admin panel first.');
       let fields;
       try { fields = await credentialFields(req); }
       catch (error) {
@@ -1284,11 +1284,11 @@ const server = http.createServer(async (req,res) => {
         return reply(200, { suggestion: { ...suggestion, lineup } });
       }
       if (route.endsWith('/events') && req.method === 'GET') {
-        if (req.headers.origin && req.headers.origin !== local) return reply(403, { message: 'Open chat on ThunderDraw.' });
+        if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reply(403, { message: 'Open chat on ThunderDraw.' });
         return liveChat.connect(res, () => googleAuth.session(req), account, isAdmin(account, profiles.list));
       }
       if (route !== '/api/live-chat' || req.method !== 'POST') return reply(405, { message: 'Method not allowed.' });
-      if (req.headers.origin !== local) return reply(403, { message: 'Open chat on ThunderDraw.' });
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reply(403, { message: 'Open chat on ThunderDraw.' });
       let fields;
       try { fields = await credentialFields(req, 32768); }
       catch (error) {
@@ -1362,7 +1362,7 @@ const server = http.createServer(async (req,res) => {
     }
     const fairRng = game => fairness.forRequest(req, game, account?.id);
     if (route === '/api/fairness/commit' && req.method === 'POST') {
-      if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open the game on ThunderDraw first."}');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'application/json', '{"message":"Open the game on ThunderDraw first."}');
       const ticket = fairness.prepare(url.searchParams.get('game'), account?.id);
       return ticket ? json(ticket) : send(400, 'application/json', '{"message":"Choose a supported game."}');
     }
@@ -1500,7 +1500,7 @@ const server = http.createServer(async (req,res) => {
       };
       if (route === '/en/streamer' && req.method === 'GET') return renderStreamer(200, url.searchParams);
       if (route !== '/api/streamer/action' || req.method !== 'POST') return send(405, 'text/plain', 'Method not allowed.');
-      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw streamer dashboard.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw streamer dashboard.');
       let fields;
       try { fields = await credentialFields(req); }
       catch (error) {
@@ -1531,7 +1531,7 @@ const server = http.createServer(async (req,res) => {
         '<link rel="stylesheet" href="/_local/vip.css"><script defer src="/_local/vip.js"></script>'));
     }
     if (route === '/auth/vip-lossback' && req.method === 'POST') {
-      if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open your ThunderDraw VIP page.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open your ThunderDraw VIP page.');
       const result = updateLocalWallet(walletPath, wallet => vip.claimLossback(wallet, Date.now()));
       if (result.error) {
         route = '/en/vip';
@@ -1580,7 +1580,7 @@ const server = http.createServer(async (req,res) => {
       const reject = (status, message) => wantsJSON
         ? send(status, 'application/json', JSON.stringify({ message }))
         : send(status, 'text/plain', message);
-      if (req.headers.origin !== local) return reject(403, 'Open the ThunderDraw Rewards page first.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reject(403, 'Open the ThunderDraw Rewards page first.');
       if (!account) return wantsJSON ? reject(401, 'Sign in to claim rewards.') : redirectTo(res, '/en/account');
       const fields = await credentialFields(req);
       const action = fields.get('action');
@@ -1642,7 +1642,7 @@ const server = http.createServer(async (req,res) => {
       return send(200, 'text/html; charset=utf-8', documentPage('Verify sign-in', accountPages.verifyPage(url.searchParams.has('status'))));
     }
     if (route === '/auth/factor' && req.method === 'POST') {
-      if (req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw sign-in page.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open the ThunderDraw sign-in page.');
       const fields = await credentialFields(req);
       const location = googleAuth.finishFactor(req, res, id => !security.limitAttempts('signin:' + id) &&
         !updateLocalWallet(accountWalletPath(id), wallet => security.acceptSignIn(wallet.profileSecurity?.totp, fields.get('code'))
@@ -1650,7 +1650,7 @@ const server = http.createServer(async (req,res) => {
       return redirectTo(res, location);
     }
     if (route === '/auth/profile-security' && req.method === 'POST') {
-      if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open your ThunderDraw profile.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open your ThunderDraw profile.');
       route = '/en/account/security';
       const render = (status, options) => send(status, 'text/html; charset=utf-8', documentPage('Security',
         accountPages.profilePage(account, readLocalWallet(walletPath), null, local, route, '', [], new URLSearchParams(), options)));
@@ -1736,7 +1736,7 @@ const server = http.createServer(async (req,res) => {
     if (route === '/auth/google/start' && req.method === 'GET') return googleAuth.start(req, res, local, url.searchParams);
     if (route === '/auth/google/callback' && req.method === 'GET') return await googleAuth.finish(req, res, local, url.searchParams);
     if (route === '/auth/tip' && req.method === 'POST') {
-      if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw wallet.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open the ThunderDraw wallet.');
       let fields;
       try { fields = await credentialFields(req); }
       catch { return send(400, 'text/plain; charset=utf-8', 'Invalid tip request.'); }
@@ -1747,7 +1747,7 @@ const server = http.createServer(async (req,res) => {
         walletPages.walletPage(readLocalWallet(walletPath), result.error, true, activeDepositAddresses(depositSettings()), 'tip')));
     }
     if (['/auth/withdraw-affiliate', '/auth/withdraw-cash'].includes(route) && req.method === 'POST') {
-      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw wallet.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw wallet.');
       if (!account) return send(401, 'application/json', '{"message":"Sign in to access your wallet."}');
       const wantsJSON = req.headers.accept === 'application/json';
       let result;
@@ -1790,7 +1790,7 @@ const server = http.createServer(async (req,res) => {
         walletPages.walletPage(readLocalWallet(walletPath), result.error, true, activeDepositAddresses(depositSettings()))));
     }
     if (credentialRoutes.has(route) && req.method === 'POST') {
-      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw account page.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw account page.');
       if (route === '/auth/sign-out') return googleAuth.signOut(req, res);
       const authForm = route === '/auth/signup' || route === '/auth/signin';
       const destination = {
@@ -1856,7 +1856,7 @@ const server = http.createServer(async (req,res) => {
         res.setHeader('X-Content-Type-Options', 'nosniff');
         return send(200, type, photo);
       }
-      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw profile page.');
+     if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw profile page.');
       if (req.method === 'DELETE') {
         fs.rmSync(avatarPath, { force: true });
         return json({ saved: true });
@@ -1925,7 +1925,7 @@ const server = http.createServer(async (req,res) => {
       };
       if (req.method === 'GET') return json(response(demo ? readDemo() : readLocalWallet(walletPath)));
       if (req.method !== 'POST') return reject(405, 'Method not allowed.');
-      if (req.headers.origin !== local) return reject(403, 'Open the game on ThunderDraw first.');
+      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reject(403, 'Open the game on ThunderDraw first.');
       const hold = demo && account && accountHold(readLocalWallet(walletPath));
       if (hold) return reject(hold.status, hold.error);
       let fields;
@@ -2228,7 +2228,7 @@ const server = http.createServer(async (req,res) => {
     const createBattle = req.method === 'POST' && remote.host === apiHost && remote.pathname === '/api/fight/save';
     const rollUpgrade = req.method === 'POST' && route === '/api/upgrader/roll';
     const flipCoin = req.method === 'POST' && route === '/api/coinflip';
-    if ((createBattle || rollUpgrade || flipCoin) && req.headers.origin !== local) return send(403,'application/json',JSON.stringify({message:'Open the localhost page first.'}));
+    if ((createBattle || rollUpgrade || flipCoin) && if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403,'application/json',JSON.stringify({message:'Open the localhost page first.'}));
     if (!['GET','HEAD'].includes(req.method) && !createBattle && !rollUpgrade && !flipCoin && !(req.method === 'POST' && remote.pathname === '/api/box/list')) {
       return send(403,'application/json',JSON.stringify({ code:403, message:'Live actions are unavailable in capture replay.' }));
     }
