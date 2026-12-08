@@ -215,8 +215,8 @@ async function run() {
   const vip = require('./vip.cjs');
   const { vipPage } = require('./vip-page.cjs');
   const end = Date.UTC(2026, 11, 16);
-  assert.equal(vip.minimumVipDeposit(Date.UTC(2026, 11, 6, 23, 59)), 150000);
-  assert.equal(vip.minimumVipDeposit(Date.UTC(2026, 11, 7)), 75000);
+  assert.equal(vip.minimumVipDeposit(Date.UTC(2026, 11, 7, 23, 59)), 150000);
+  assert.equal(vip.minimumVipDeposit(Date.UTC(2026, 11, 8)), 75000);
   assert.equal(vip.minimumVipDeposit(end - 1), 75000);
   assert.equal(vip.minimumVipDeposit(end), 150000);
   const eligibilityFixture = { deposits: [{ cents: 75000 }] };
