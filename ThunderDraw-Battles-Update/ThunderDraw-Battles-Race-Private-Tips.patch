@@ -1,0 +1,599 @@
+diff --git a/account-pages.cjs b/account-pages.cjs
+index 19f1edd..26ef774 100644
+--- a/account-pages.cjs
++++ b/account-pages.cjs
+@@ -265,7 +265,7 @@ function activityPage(wallet) {
+   </section>`;
+ }
+ 
+-function recordsPage(route, wallet, rooms, collected) {
++function recordsPage(route, wallet, rooms, collected, accountId) {
+   const round = (record, name) => [name, '$' + credits(record.stakeCents || 0) + ' staked',
+     '$' + credits(record.payoutCents || 0) + ' returned', record.date];
+   const gameNames = { limbo: 'Limbo', blackjack: 'Blackjack', mines: 'Mines', keno: 'Keno', towers: 'Towers' };
+@@ -275,7 +275,7 @@ function recordsPage(route, wallet, rooms, collected) {
+     '/en/account/unboxing': ['Unboxing history', 'Cash payouts from packs and free rewards.', collected
+       .filter(item => item.pack !== 'Item Upgrader').map(item => [item.name, item.pack || 'Pack', '$' + credits(item.cents), item.date])],
+     '/en/account/battles': ['Battle history', 'Recent completed rooms.', rooms
+-      .map(room => [room.config.mode, room.config.format, '$' + credits(room.result.payouts[0] || 0) + ' returned', room.settledAt ?? room.createdAt,
++      .map(room => [room.config.mode, room.config.format, '$' + credits(room.result.payouts[room.seats?.find(player => player.account === accountId)?.seat ?? 0] || 0) + ' returned', room.settledAt ?? room.createdAt,
+         '/en/case-battles/' + encodeURIComponent(room.id)])],
+     '/en/account/originals': ['Originals history', 'Your latest settled rounds for each game.', [
+       ...(wallet.coinflip?.history || []).map(item => round(item, 'Coinflip')),
+@@ -378,7 +378,7 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
+     : route === '/en/account/security' ? securityPage(wallet, securityOptions) + `
+       <section class="td-profile-card td-security-card"><h2>Account ID</h2>
+         <code class="td-setup-key">${escapeHTML(account.id)}</code></section>`
+-    : route !== '/en/account' ? recordsPage(route, wallet, recentBattles, collected)
++    : route !== '/en/account' ? recordsPage(route, wallet, recentBattles, collected, account.id)
+       : `<section class="td-profile-card"><h2>Personal info</h2>
+         <form method="post" action="/auth/profile" class="td-profile-form">
+           <label>Display name<input name="name" value="${escapeHTML(account.name)}" autocomplete="nickname" minlength="2" maxlength="32" required></label>
+diff --git a/cash-ledger.cjs b/cash-ledger.cjs
+index 49b0a06..39f9b19 100644
+--- a/cash-ledger.cjs
++++ b/cash-ledger.cjs
+@@ -698,7 +698,47 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } =
+     });
+   }
+ 
+-  return { issue, confirm, cancel, balance, order: id => selectOrder.get(id),
++  function playMultiplayerBattle({ id, treasury, players, stake, maximum, signature }, draw) {
++    ensure(orderPattern.test(id) && Number.isSafeInteger(stake) && stake > 0 &&
++      Number.isSafeInteger(maximum) && maximum >= 0, 'Invalid battle stake or payout.');
++    ensure(players.length >= 2 && new Set(players.map(player => player.account)).size === players.length &&
++      players.every(player => player.account !== treasury), 'Invalid battle players.');
++    return atomic(() => {
++      const prior = getGameAction.get(players[0].account, id);
++      if (prior) {
++        ensure(prior.game === 'battle' && prior.signature === signature, 'This battle was already settled.');
++        return JSON.parse(prior.result);
++      }
++      const date = now();
++      const playerFunds = players.map(player => {
++        ensure(!getGameAction.get(player.account, id) && !getPlay.get(player.account, id), 'This battle was already settled.');
++        checkStakeLimits(player.account, stake, player.maxStake, player.dailyStake, date);
++        const funds = balance(player.account);
++        ensure(funds.available >= stake, 'A player no longer has enough cash for the entry.');
++        ensure(Number.isSafeInteger(funds.available - stake + maximum), 'The maximum payout would exceed a wallet limit.');
++        return funds;
++      });
++      const reserve = balance(treasury);
++      const reserveAfterEntries = reserve.available + stake * players.length;
++      ensure(Number.isSafeInteger(reserveAfterEntries) && reserveAfterEntries >= maximum,
++        'The game reserve cannot cover the maximum payout for this battle.');
++      const { result, payouts } = draw();
++      const total = payouts.reduce((sum, cents) => sum + cents, 0);
++      ensure(payouts.length === players.length && payouts.every(cents => Number.isSafeInteger(cents) && cents >= 0) &&
++        total <= maximum, 'Invalid battle payout.');
++      for (const [index, player] of players.entries()) {
++        const funds = playerFunds[index];
++        writeBalance.run(player.account, funds.available - stake + payouts[index], funds.reserved);
++        advanceBonus(player.account, wagerCredit('battles', stake));
++        writeGameAction.run(player.account, id, 'battle', treasury, stake, payouts[index], signature, JSON.stringify(result), date);
++      }
++      writeBalance.run(treasury, reserveAfterEntries - total, reserve.reserved);
++      return result;
++    });
++  }
++
++  return { playMultiplayerBattle, hasBattleSettlement: (account, id) => getGameAction.get(account, id)?.game === 'battle',
++    issue, confirm, cancel, balance, order: id => selectOrder.get(id),
+     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
+     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
+     pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress, moveGameReserve,
+diff --git a/live-chat.cjs b/live-chat.cjs
+index 4d6a357..04a49d3 100644
+--- a/live-chat.cjs
++++ b/live-chat.cjs
+@@ -374,7 +374,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
+     return finishTip(updated);
+   }
+ 
+-  function tipPlayer(account, content, id, transfer, now = Date.now()) {
++  function tipPlayer(account, content, id, transfer, now = Date.now(), hideTip = false) {
+     const match = /^\/tip\s+@?(?:"([^"]+)"|(.+?))\s+\$?(\d+(?:\.\d{1,2})?)$/i.exec(content);
+     const cents = match && parseTipAmount(match[3]);
+     if (!Number.isSafeInteger(cents) || cents < minTip || !/^[a-f0-9-]{36}$/.test(id || '')) {
+@@ -384,7 +384,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
+     const room = read();
+     if (room.mutes?.[account.id]) return muteRejection;
+     const previous = room.playerTipReceipts?.[id];
+-    if (previous) return previous.account === account.id && previous.cents === cents && previous.username === usernameKey(username)
++    if (previous) return previous.account === account.id && previous.cents === cents && previous.username === usernameKey(username) && Boolean(previous.hideTip) === hideTip
+       ? { tipped: cents, recipient: previous.recipient } : { status: 409, message: 'This tip request was already used.' };
+     const wait = (room.recentPosts?.[account.id]?.date ?? -Infinity) + sendInterval - now;
+     if (wait > 0) return { status: 429, retryAfterMs: wait, message: 'Wait 3 seconds between messages.' };
+@@ -394,11 +394,11 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
+     const message = { id, timestamp: now, playerTip: {
+       ...authorFor(account), recipient, recipientRef: profileKey(paid.recipient.id), cents
+     } };
+-    room.messages = [...room.messages.slice(1 - historyLimit), message];
++    if (!hideTip) room.messages = [...room.messages.slice(1 - historyLimit), message];
+     (room.recentPosts ??= {})[account.id] = { ...room.recentPosts[account.id], date: now };
+-    (room.playerTipReceipts ??= {})[id] = { account: account.id, cents, username: usernameKey(username), recipient };
++    (room.playerTipReceipts ??= {})[id] = { account: account.id, cents, username: usernameKey(username), recipient, hideTip };
+     save(room);
+-    broadcast('message', message);
++    if (!hideTip) broadcast('message', message);
+     for (const { res, accountId } of listeners) {
+       if (accountId === paid.recipient.id) send(res, 'tip-reward', { cents, author: message.playerTip.author });
+     }
+diff --git a/local-battles.cjs b/local-battles.cjs
+index d70e390..29a613e 100644
+--- a/local-battles.cjs
++++ b/local-battles.cjs
+@@ -28,7 +28,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
+     const index = rooms.findIndex(item => item.id === room.id);
+     const next = index < 0 ? [room, ...rooms] : rooms.with(index, room);
+     let ordinary = 0;
+-    const retained = next.filter(item => item.sponsorship || ++ordinary <= 50);
++    const retained = next.filter(item => item.sponsorship || (!item.result && !item.cancelled && item.seats?.length) || ++ordinary <= 50);
+     fs.writeFileSync(file + '.tmp', JSON.stringify(retained));
+     fs.renameSync(file + '.tmp',file);
+     rooms = retained;
+@@ -89,11 +89,16 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
+   }
+   function start(room, settle, clientSeed, playerId, divisorForSeat) {
+     if (room.result) return room;
+-    const bots = Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1);
++    if (room.cancelled) return { status: 409, error: 'This battle was canceled.' };
++    const seats = room.seats ?? [];
++    const bots = Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1)
++      .filter(seat => !seats.some(player => player.seat === seat));
+     const packPrices = Object.fromEntries(room.config.ids.map(id => [id, packPrice(room, id)]));
+     const roll = () => {
+       const rng = fairness.open(room.fairnessTicket ?? fairness.commitment('battle'), clientSeed || room.id, Boolean(room.fairnessTicket));
+-      const result = makeBattle(room.config, packs, [], rng.integer, divisorForSeat || (() => 1));
++      const occupants = [];
++      for (const player of seats) occupants[player.seat] = player;
++      const result = makeBattle(room.config, packs, occupants, rng.integer, divisorForSeat || (() => 1));
+       result.fairness = rng.proof();
+       return { result, packPrices };
+     };
+@@ -105,8 +110,9 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
+   function callBot(room, seat, settle, clientSeed, divisorForSeat) {
+     const bots = room.bots ?? [];
+     if (room.result || bots.includes(seat)) return room;
++    if (room.seats?.some(player => player.seat === seat)) return { status: 409, error: 'That seat has a player.' };
+     const filled = { ...room, bots: [...bots, seat].sort((a, b) => a - b) };
+-    return filled.bots.length === seatCount(room.config.format) - 1 ? start(filled, settle, clientSeed, undefined, divisorForSeat) : save(filled);
++    return filled.bots.length + (room.seats?.length ?? 0) === seatCount(room.config.format) - 1 ? start(filled, settle, clientSeed, undefined, divisorForSeat) : save(filled);
+   }
+   function recreate(room, ownerId, demoOnly = false, cashPlay = false) {
+     return save({ ...prepareRoom(room.config, room.lineup, ownerId, undefined, undefined, ownerId && !demoOnly ? room.borrow ?? 0 : 0),
+@@ -119,17 +125,20 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
+         .map(({ name, image, cents, weight }) => ({ name, image, cents, weight, chance: weight / pack.weight }));
+       return [id, { name:pack.name, cover:pack.cover, cents:packPrice(room, id), reel }];
+     }));
+-    const { ownerId, playerId, fairnessTicket, agreement, commissionPaid, ...details } = room;
++    const { ownerId, playerId, seats, fairnessTicket, agreement, commissionPaid, ...details } = room;
+     return { ...details, art, seatGroups: formats[room.config.format],
+       ...(agreement && { agreement: { caller: agreement.caller, commission: agreement.commission, stake: agreement.stake } }),
+       fairness: room.result?.fairness ?? fairness.publicProof(fairnessTicket, false) };
+   }
+   const entryCost = room => room.config.ids.reduce((total, id) => total + packPrice(room, id), 0);
+-  function maximumPayout(room) {
++  function maximumPool(room) {
+     const maxPool = room.config.ids.reduce((total, id) => total + packs.get(id).drops
+       .reduce((highest, drop) => drop.weight > 0 ? Math.max(highest, drop.cents) : highest, 0), 0);
++    return maxPool * seatCount(room.config.format);
++  }
++  function maximumPayout(room) {
+     const winners = room.config.mode === 'Share' ? seatCount(room.config.format) : formats[room.config.format][0];
+-    return Math.ceil(maxPool * seatCount(room.config.format) / winners);
++    return Math.ceil(maximumPool(room) / winners);
+   }
+-  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,maximumPayout,quote,matchesQuote,accept,list:()=>rooms};
++  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,maximumPayout,maximumPool,quote,matchesQuote,accept,list:()=>rooms};
+ };
+diff --git a/product/app.js b/product/app.js
+index 099a031..8a93492 100644
+--- a/product/app.js
++++ b/product/app.js
+@@ -1140,9 +1140,10 @@ async function battleRoom(id) {
+   const teams = seatGroups.flatMap((seats, team) => Array(seats).fill(team));
+   const seatCount = teams.length;
+   const sponsorship = battle.sponsorship;
+-  const occupied = seat => Boolean(result) || (seat === 0 && !sponsorship) || calledBots.has(seat);
++  let joinedPlayers = new Map((battle.joinedSeats ?? []).map(({ seat, name }) => [seat, name]));
++  const occupied = seat => joinedPlayers.has(seat) || Boolean(result) || (seat === 0 && !sponsorship) || calledBots.has(seat);
+   const nameOf = seat => seat === 0 && sponsorship && !result ? 'Funded seat' : seat === 0 && !canStart ? 'Host'
+-    : result?.players[seat] ?? (seat === 0 ? 'You' : occupied(seat) ? 'Bot ' + seat : 'Open seat');
++    : result?.players[seat] ?? joinedPlayers.get(seat) ?? (seat === 0 ? 'You' : occupied(seat) ? 'Bot ' + seat : 'Open seat');
+   const teamName = team => seatGroups[team] === 1 ? nameOf(teams.indexOf(team)) : 'Team ' + (team + 1);
+   const seatStyle = seat => `--seat-color:${accents[teams[seat]]}`;
+   const weightedDraw = config.mode === 'Jackpot';
+@@ -1207,7 +1208,9 @@ async function battleRoom(id) {
+           ${battle.requiresSignIn ? '<a class="td-battle-suggest-trigger" href="/en/account?auth=signin" data-auth-open="signin">Sign in to join</a>' : ''}
+           ${canStart && !preview && !restricted ? `<button class="td-battle-suggest-trigger" data-battle-share="${escape(id)}" type="button" hidden>Share win in chat</button>` : ''}
+           ${sponsorship || restricted ? '<button class="td-battle-suggest-trigger" id="copy-battle-link" type="button">Copy battle link</button>' : ''}
+-          ${battle.canCancel ? '<button class="td-battle-suggest-trigger" id="cancel-funded-battle" type="button">Cancel and refund</button>' : ''}
++          ${battle.canCancel ? `<button class="td-battle-suggest-trigger" data-battle-seat-action="cancel" type="button">${sponsorship ? 'Cancel and refund' : 'Cancel battle'}</button>` : ''}
++          ${battle.canJoin ? '<button class="td-battle-suggest-trigger" data-battle-seat-action="join" type="button">Join battle · ' + money(cashEntry) + '</button>' : ''}
++          ${battle.canLeave ? '<button class="td-battle-suggest-trigger" data-battle-seat-action="leave" type="button">Leave battle</button>' : ''}
+         </div>
+         ${sponsorship ? `<p class="td-battle-agreement">${escape(sponsorship.sponsor)} funded ${sponsorship.percent}% · ${money(sponsorship.covered)} covered · Player pays ${money(cashEntry)}</p>` : ''}
+         ${restricted ? `<p class="td-battle-agreement">${audienceLabel}</p>` : ''}
+@@ -1420,7 +1423,7 @@ async function battleRoom(id) {
+     app.classList.add('is-lobby');
+     app.dataset.phase = phase;
+     updateRound(0, 'Pack lineup');
+-    const ready = result ? seatCount : calledBots.size + Number(!sponsorship);
++    const ready = result ? seatCount : calledBots.size + joinedPlayers.size + Number(!sponsorship);
+     lobbyStatus.textContent = battle.cancelled ? 'Battle cancelled' : phase === 'launching' ? 'Battle starting'
+       : sponsorship ? 'Funded seat available' : ready === seatCount ? 'All seats ready' : 'Waiting for players';
+     readyCount.textContent = ready + ' / ' + seatCount + ' ready';
+@@ -1444,6 +1447,7 @@ async function battleRoom(id) {
+   }
+ 
+   function showResult(animate = false) {
++    for (const control of app.querySelectorAll('[data-battle-seat-action]')) control.hidden = true;
+     app.classList.remove('is-lobby');
+     app.dataset.phase = 'complete';
+     app.classList.toggle('winner-reveal', animate && !reducedMotion.matches);
+@@ -1456,12 +1460,12 @@ async function battleRoom(id) {
+     const heading = weightedDraw ? 'Jackpot won' : winners.length > 1 ? 'Battle winners' : 'Battle winner';
+     const share = app.querySelector('[data-battle-share]');
+     if (share) share.hidden = !winners.includes(0);
+-    const paid = (borrowing?.payout ?? result.payouts[0]) - (commissionPaid ?? 0);
++    const paid = (borrowing?.payout ?? result.payouts[battle.viewerSeat ?? 0]) - (commissionPaid ?? 0);
+     stage.innerHTML = `<section class="winner"><h2 role="status">${heading}</h2><div class="winner-payouts">
+       ${winners.map((index, position) => `<div class="winner-seat" style="${seatStyle(index)};--reveal-order:${position}">${avatar(index)}
+-        <b>${escape(nameOf(index))}</b><strong>+${money(index === 0 && canStart ? paid : result.payouts[index])}</strong><small>Winner</small></div>`).join('')}</div>
++        <b>${escape(nameOf(index))}</b><strong>+${money(index === battle.viewerSeat ? paid : result.payouts[index])}</strong><small>Winner</small></div>`).join('')}</div>
+       ${funding ? `<p class="td-funded-battle-result">Your payout · ${money(funding.cashPayout)} cash · ${money(funding.promoPayout)} play credit</p>` : ''}
+-      ${borrow && canStart && winners.includes(0) ? `<p class="td-funded-battle-result">Full payout ${money(result.payouts[0])} · ${borrow}% borrowed</p>` : ''}
++      ${borrow && battle.viewerSeat !== null && winners.includes(battle.viewerSeat) ? `<p class="td-funded-battle-result">Full payout ${money(result.payouts[battle.viewerSeat ?? 0])} · ${borrow}% borrowed</p>` : ''}
+       ${commissionPaid > 0 ? `<p class="td-funded-battle-result">Caller received ${money(commissionPaid)}</p>` : ''}</section>`;
+     button.textContent = 'Replay';
+     if (animate && !reducedMotion.matches) popConfetti(stage.firstElementChild);
+@@ -1528,17 +1532,39 @@ async function battleRoom(id) {
+       message.textContent = 'Copy this link from your address bar.';
+     }
+   };
+-  const cancelFunded = app.querySelector('#cancel-funded-battle');
+-  if (cancelFunded) cancelFunded.onclick = async () => {
+-    cancelFunded.disabled = true;
+-    try {
+-      await request('/_local/battle/' + id + '/cancel', { method: 'POST' });
+-      location.reload();
+-    } catch (error) {
+-      showError(message, error);
+-      cancelFunded.disabled = false;
++  let changingSeat = false;
++  for (const control of app.querySelectorAll('[data-battle-seat-action]')) {
++    control.onclick = async () => {
++      changingSeat = true;
++      control.disabled = true;
++      try {
++        await request('/_local/battle/' + id + '/' + control.dataset.battleSeatAction, { method: 'POST' });
++        if (control.dataset.battleSeatAction === 'cancel') location.assign('/en/case-battles');
++        else location.reload();
++      } catch (error) {
++        showError(message, error);
++        control.disabled = false;
++        changingSeat = false;
++      }
++    };
++  }
++  if (battle.joinable) {
++    async function refreshSeats() {
++      try {
++        if (!document.hidden && !changingSeat && (!canStart || !button.disabled) && app.dataset.phase === 'waiting') {
++          const current = await request('/_local/battle/' + id);
++          if (current.result || current.cancelled ||
++              JSON.stringify([current.joinedSeats, current.bots]) !== JSON.stringify([battle.joinedSeats, battle.bots])) {
++            location.reload();
++            return;
++          }
++        }
++      } catch {}
++      if (!result && app.dataset.phase === 'waiting') setTimeout(refreshSeats, 3000);
+     }
+-  };
++    // The host's start button and the spectator's disabled button are managed separately.
++    setTimeout(refreshSeats, 3000);
++  }
+ 
+   recreate.onclick = async () => {
+     recreate.disabled = true;
+@@ -1563,13 +1589,14 @@ async function battleRoom(id) {
+     const call = event.target.closest('.call-bot');
+     if (!call || call.disabled || app.dataset.phase !== 'waiting') return;
+     const seat = Number(call.dataset.seat);
+-    if (calledBots.size + 2 === seatCount) sound.unlock();
++    if (calledBots.size + joinedPlayers.size + 2 === seatCount) sound.unlock();
+     lockWaitingControls(true);
+     message.textContent = '';
+     call.textContent = 'Calling…';
+     try {
+       const updated = await request('/_local/battle/' + id + '/bots/' + seat, { method: 'POST' });
+       calledBots = new Set(updated.bots);
++      joinedPlayers = new Map((updated.joinedSeats ?? []).map(({ seat, name }) => [seat, name]));
+       if (updated.result) {
+         result = updated.result;
+         funding = updated.funding;
+diff --git a/product/live-chat.css b/product/live-chat.css
+index 3c549b2..0e825fe 100644
+--- a/product/live-chat.css
++++ b/product/live-chat.css
+@@ -802,7 +802,7 @@ dialog.td-player-dialog .td-player-body { padding-block: 20px; }
+ .td-player-tip-form { margin: 0 0 16px; }
+ .td-player-tip-form label { display: block; margin-bottom: 4px; color: var(--chat-secondary); font-size: 12px; }
+ .td-player-tip-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+-.td-player-tip-form input {
++.td-player-tip-form input:not([type="checkbox"]) {
+   box-sizing: border-box;
+   min-width: 0;
+   padding: 8px;
+@@ -813,6 +813,8 @@ dialog.td-player-dialog .td-player-body { padding-block: 20px; }
+   font: inherit;
+   font-size: 16px;
+ }
++.td-player-tip-form .td-player-tip-privacy { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
++.td-player-tip-privacy input { accent-color: var(--chat-accent); }
+ .td-player-footer .td-chat-proposal-status { margin-top: 8px; }
+ .td-player-footer .td-chat-proposal-status:empty { display: none; }
+ .td-player-moderation { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--chat-secondary); font-size: 13px; }
+diff --git a/product/live-chat.js b/product/live-chat.js
+index a17da5e..64bb8d6 100644
+--- a/product/live-chat.js
++++ b/product/live-chat.js
+@@ -778,7 +778,11 @@
+     sendTip.type = 'submit';
+     const controls = element('div', 'td-player-tip-controls');
+     controls.append(amountField, sendTip);
+-    tipForm.append(label, controls);
++    const privacyLabel = element('label', 'td-player-tip-privacy');
++    const hideTip = element('input', '');
++    hideTip.type = 'checkbox';
++    privacyLabel.append(hideTip, document.createTextNode('Hide tip from chat'));
++    tipForm.append(label, controls, privacyLabel);
+     tipButton.setAttribute('aria-controls', tipForm.id);
+     tipButton.setAttribute('aria-expanded', 'false');
+     function showTipForm(open) {
+@@ -809,7 +813,7 @@
+       amountField.readOnly = true;
+       feedback.textContent = 'Sending tip…';
+       try {
+-        const { tipped } = await post(request);
++        const { tipped } = await post({ ...request, hideTip: hideTip.checked ? '1' : '0' });
+         feedback.replaceChildren(...moneyText(money(tipped) + ' sent to ' + profile.name + '.'));
+         showTipForm(false);
+         amountField.value = '';
+diff --git a/race-page.cjs b/race-page.cjs
+index 734f789..08eb03c 100644
+--- a/race-page.cjs
++++ b/race-page.cjs
+@@ -118,7 +118,7 @@ function racePage(entries, journal, config) {
+       ${raceTable(rows, entry => raceReview(entry, accountById.get(entry.id), record, week, inProgress, admin, monthly))}
+     </section>`;
+   }
+-  const member = entries.find(entry => entry.id === accountId);
++  const member = entries.find(entry => entry.id === accountId && entry.raceEligible !== false);
+   const personal = ranked.find(entry => entry.id === accountId);
+   return publicRacePage({
+     title, description: `The top ${schedule.length} players share the ${monthly ? 'monthly' : 'weekly'} prize pool. Coinflip contributes 30% of the cash stake.`,
+diff --git a/replay.cjs b/replay.cjs
+index d05da8a..a576870 100644
+--- a/replay.cjs
++++ b/replay.cjs
+@@ -206,10 +206,15 @@ const upgraderEnabled = () => hostedDemoOnly && cashGameEnabled('upgrader');
+ const rewardsEpoch = initializeClock(rewardsClockFile);
+ const rewardPacks = rewardPackLadder(catalog).map(withFreePackOdds);
+ const openRequestId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+-const raceEntries = (publicView = false) => profiles.list().map(account => ({
+-  ...account, name: publicView && account.privateProfile ? 'Private player' : account.name,
+-  wallet: cashStatsWallet(readLocalWallet(accountWalletPath(account.id)), account, 0)
+-}));
++const canRankInRace = (account, wallet) => !isAdmin(account, profiles.list) && accountRole(wallet) !== 'streamer';
++const raceEntries = (publicView = false) => profiles.list().map(account => {
++  const wallet = readLocalWallet(accountWalletPath(account.id));
++  return {
++    ...account, name: publicView && account.privateProfile ? 'Private player' : account.name,
++    raceEligible: canRankInRace(account, wallet),
++    wallet: cashStatsWallet(wallet, account, 0)
++  };
++});
+ const readRaceJournal = file => readLocalWallet(file)[file === monthlyRaceFile ? 'months' : 'weeks'] || {};
+ function readLocalWallet(walletPath) {
+   recoverTip(accountsDirectory);
+@@ -460,6 +465,29 @@ function settleBattleWallet(walletPath, room, stake, roll, account) {
+ 
+ function settleCashBattle(wallet, room, stake, roll, account) {
+   const borrow = room.borrow ?? 0;
++  if (room.seats?.length) {
++    const seats = [{ account: account.id, seat: 0 }, ...room.seats];
++    const signature = JSON.stringify(seats.map(({ account, seat }) => [account, seat]));
++    const terms = cashTerms(stake, localBattles.maximumPool(room), borrow);
++    try {
++      const players = seats.map(player => {
++        const limits = accountPolicy(readLocalWallet(accountWalletPath(player.account))).limits || {};
++        return { ...player, maxStake: limits.maxStake, dailyStake: limits.dailyStake };
++      });
++      return cashLedger.playMultiplayerBattle({ id: room.id, treasury: cashLedgerModule.gameReserveAccount,
++        players, stake: terms.stake, maximum: terms.payout, signature }, () => {
++        if (seats.some(player => !profiles.get(player.account) || accountHold(readLocalWallet(accountWalletPath(player.account))))) {
++          throw new cashLedgerModule.CashLedgerError('A player is currently unable to enter this battle.');
++        }
++        const settlement = roll();
++        const payouts = seats.map(({ seat }) => cashTerms(stake, settlement.result.payouts[seat], borrow).payout);
++        return { result: { ...settlement, ...(borrow && { borrowing: cashTerms(stake, settlement.result.payouts[0], borrow) }) }, payouts };
++      });
++    } catch (error) {
++      if (error instanceof cashLedgerModule.CashLedgerError) return battleOpenError(error.message);
++      throw error;
++    }
++  }
+   const terms = cashTerms(stake, localBattles.maximumPayout(room), borrow);
+   const agreement = room.agreement;
+   if (agreement && !localBattles.matchesQuote(localBattles.quote(room.config), agreement)) {
+@@ -653,7 +681,7 @@ function affiliateStats(account, wallet) {
+   const referrals = profiles.referrals(account.id).map(referral => {
+     const referredWallet = readLocalWallet(accountWalletPath(referral.id));
+     return { ...referral, staked: referredWallet.referralStakeCents || 0, deposits: totalDeposits(referredWallet),
+-      events: referredWallet.referralEvents || [] };
++      events: referredWallet.referralEvents || [], raceEligible: canRankInRace(referral, referredWallet) };
+   }).sort((a, b) => b.createdAt - a.createdAt);
+   const staked = referrals.reduce((total, referral) => total + referral.staked, 0);
+   const deposits = referrals.reduce((total, referral) => total + referral.deposits, 0);
+@@ -877,16 +905,28 @@ const botAvatars = [
+   'admin/images/20260920/185d3e74a6c146dbb7a042463fa66534.webp'
+ ];
+ const battleAvatar = seat => '/_local/battle-avatars/' + seat + '.webp';
++function joinableBattle(room) {
++  return Boolean(room.ownerId && room.cashPlay && !room.demoOnly && !room.sponsorship && !room.agreement &&
++    !room.result && !room.cancelled && cashGameEnabled('battle'));
++}
++
+ function roomView(room, account) {
+   const view = localBattles.view(room);
+   const ownsRoom = Boolean(room.ownerId && room.ownerId === account?.id);
+-  const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : ownsRoom;
++  const ownSeat = room.seats?.find(player => player.account === account?.id);
++  const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : ownsRoom || Boolean(ownSeat);
++  const canJoin = joinableBattle(room) && (room.bots?.length ?? 0) + (room.seats?.length ?? 0) + 1 < view.seatGroups.reduce((sum, size) => sum + size, 0);
++  view.joinable = joinableBattle(room);
++  view.canJoin = Boolean(account && canJoin && !isPlayer);
++  view.canLeave = Boolean(view.joinable && ownSeat);
++  view.joinedSeats = (room.seats ?? []).map(({ seat, name }) => ({ seat, name }));
++  view.viewerSeat = ownSeat?.seat ?? (isPlayer ? 0 : null);
+   view.canStart = room.sponsorship ? Boolean(account && !room.cancelled && (isPlayer || (!room.result && !ownsRoom)))
+-    : !room.ownerId || ownsRoom;
++    : !room.cancelled && (!room.ownerId || ownsRoom);
+   view.preview = Boolean(room.demoOnly || !room.ownerId);
+-  view.canShareWin = (!hostedDemoOnly || room.cashPlay) && publicBattle(room) && isPlayer && Boolean(room.result?.winningTeams.some(team => room.result.teams[team].includes(0)));
+-  view.canCancel = ownsRoom && Boolean(room.sponsorship && !room.result && !room.cancelled);
+-  view.requiresSignIn = !account && Boolean(room.sponsorship && !room.result && !room.cancelled);
++  view.canShareWin = (!hostedDemoOnly || room.cashPlay) && publicBattle(room) && isPlayer && !ownSeat && Boolean(room.result?.winningTeams.some(team => room.result.teams[team].includes(0)));
++  view.canCancel = ownsRoom && !room.result && !room.cancelled;
++  view.requiresSignIn = !account && (canJoin || Boolean(room.sponsorship && !room.result && !room.cancelled));
+   if (isPlayer) view.suggestionAuthor = account.privateProfile ? 'Private player' : account.name;
+   if (!hostedDemoOnly && isPlayer && room.result) {
+     Object.assign(view, playWallet(readLocalWallet(accountWalletPath(account.id))));
+@@ -895,6 +935,7 @@ function roomView(room, account) {
+   }
+   if (hostedDemoOnly && room.cashPlay && isPlayer && room.result) {
+     Object.assign(view, cashWalletFields(account.id), { commissionPaid: room.commissionPaid });
++    if (ownSeat && room.borrow) view.borrowing = cashTerms(localBattles.entryCost(room), room.result.payouts[ownSeat.seat], room.borrow);
+   }
+   view.avatars = Array.from({ length: view.seatGroups.reduce((sum, size) => sum + size, 0) }, (_, seat) => battleAvatar(seat));
+   for (const pack of Object.values(view.art)) {
+@@ -1661,7 +1702,7 @@ const server = http.createServer(async (req,res) => {
+       const result = fields.get('action') === 'join' ? liveChat.join(account, fields.get('dropAt'))
+         : /^\/tiprain(?:\s|$)/i.test(message || '') ? liveChat.tip(account, message, fields.get('requestId'))
+           : /^\/tip(?:\s|$)/i.test(message || '') ? liveChat.tipPlayer(account, message, fields.get('requestId'),
+-            (username, cents, id) => tipAccount(account, username, id, cents))
++            (username, cents, id) => tipAccount(account, username, id, cents), Date.now(), fields.get('hideTip') === '1')
+           : liveChat.post(account, message);
+       return reply(result.status || 200, result);
+     }
+@@ -2158,7 +2199,7 @@ const server = http.createServer(async (req,res) => {
+             walletPages.walletPage(wallet, message, false, activeDepositAddresses(depositSettings()), tab)));
+         }
+         const affiliate = route === '/en/affiliate' ? affiliateStats(account, wallet) : null;
+-        const completedBattles = visibleBattles().filter(room => (room.playerId ?? room.ownerId) === account.id && room.result);
++        const completedBattles = visibleBattles().filter(room => ((room.playerId ?? room.ownerId) === account.id || room.seats?.some(player => player.account === account.id)) && room.result);
+         const title = accountPages.profileTitle(route);
+         return send(200, 'text/html; charset=utf-8', documentPage(title,
+           accountPages.profilePage(account, profileWallet(wallet, account), affiliate, local, route, status, completedBattles, url.searchParams)));
+@@ -2676,7 +2717,7 @@ const server = http.createServer(async (req,res) => {
+       const [file,type] = localAssets[url.pathname];
+       return send(200,type,fs.readFileSync(path.join(__dirname,file)));
+     }
+-    const localApi = url.pathname.match(/^\/_local\/battle\/([a-f0-9-]{36})(?:\/(recreate|cancel|bots\/(\d+)))?$/);
++    const localApi = url.pathname.match(/^\/_local\/battle\/([a-f0-9-]{36})(?:\/(recreate|cancel|join|leave|bots\/(\d+)))?$/);
+     if (localApi) {
+       const room = localBattles.find(localApi[1]);
+       if (!canViewBattle(room, account)) return send(404,'application/json',JSON.stringify({message:'Local battle not found.'}));
+@@ -2701,7 +2742,35 @@ const server = http.createServer(async (req,res) => {
+           return json(roomView(next, account));
+         }
+         const recreate = localApi[2] === 'recreate';
+-        if (localApi[2] === 'cancel') return send(400, 'application/json', '{"message":"This battle has no reserved funding."}');
++        const action = localApi[2];
++        if (['cancel', 'join', 'leave'].includes(action)) {
++          const reject = (status, message) => send(status, 'application/json', JSON.stringify({ message }));
++          if (!account) return reject(401, 'Sign in to use this battle.');
++          if (action === 'cancel' && room.ownerId !== account.id) return reject(403, 'Only the creator can cancel this battle.');
++          if (action === 'cancel' && room.cancelled) return json(roomView(room, account));
++          if (room.result || room.cancelled || (room.cashPlay && cashLedger?.hasBattleSettlement(room.ownerId, room.id))) {
++            return reject(409, 'This battle is already closed.');
++          }
++          if (action === 'cancel') return json(roomView(localBattles.save({ ...room, cancelled: true }), account));
++          if (!joinableBattle(room) || room.ownerId === account.id) return reject(409, 'This battle is not open to player seats.');
++          const seats = room.seats ?? [];
++          const existing = seats.find(player => player.account === account.id);
++          if (action === 'leave') {
++            return json(roomView(existing ? localBattles.save({ ...room, seats: seats.filter(player => player !== existing) }) : room, account));
++          }
++          if (existing) return json(roomView(room, account));
++          const hold = accountHold(readLocalWallet(walletPath));
++          if (hold) return reject(hold.status, hold.error);
++          const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
++          const seat = Array.from({ length: count - 1 }, (_, index) => index + 1)
++            .find(index => !room.bots?.includes(index) && !seats.some(player => player.seat === index));
++          if (seat === undefined) return reject(409, 'This battle has no open seats.');
++          const terms = cashTerms(localBattles.entryCost(room), 0, room.borrow ?? 0);
++          if (cashLedger.balance(account.id).available < terms.stake) return reject(409, 'Your cash wallet cannot cover the battle entry.');
++          const name = account.privateProfile ? 'Private player' : account.name;
++          return json(roomView(localBattles.save({ ...room, seats: [...seats, { account: account.id, seat, name }] }), account));
++        }
++        if (room.cancelled) return send(409, 'application/json', '{"message":"This battle was canceled."}');
+         if (recreate && !publicBattle(room) && room.ownerId !== account?.id) {
+           return send(403, 'application/json', '{"message":"Only the creator can recreate this battle."}');
+         }
+@@ -3000,13 +3069,14 @@ const server = http.createServer(async (req,res) => {
+         const picked=config.ids.map(id=>displayById.get(String(id)));
+         const n=formats[config.format].flat().reduce((a,b)=>a+b,0);
+         const players = result ? result.players.map((name, seat) => ({ name, seat }))
+-          : room.sponsorship ? [] : [{ name: 'You', seat: 0 }, ...bots.map(seat => ({ name: 'Bot ' + seat, seat }))];
++          : room.sponsorship ? [] : [{ name: 'You', seat: 0 }, ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
++            ...bots.map(seat => ({ name: 'Bot ' + seat, seat }))];
+         const openedAmount = ((result?.pool ?? 0) / 100).toFixed(2);
+         return {uuid:id,title:config.mode,num:n,join:players.length,bean:(localBattles.entryCost(room)/100).toFixed(2),
+           created_at:new Date(createdAt).toISOString(),sum_bean:openedAmount,win_bean:openedAmount,
+           status:result?3:0,mode:({Jackpot:3,Share:1,Sprint:2})[config.mode] ?? 0,finally:+config.lastChance,
+           fast:speeds.indexOf(config.speed),type:+config.inverted,person_team:+!config.format.startsWith('Solo'),team_size:Math.max(0,['2v2','3v3','2v2v2'].indexOf(config.format)),
+-          users:players.map(({name,seat})=>({id:seat+1,user_id:seat+1,order:seat+1,user:{id:seat+1,name,avatar:battleAvatar(seat),robot:+(seat>0)}})),
++          users:players.map(({name,seat})=>({id:seat+1,user_id:seat+1,order:seat+1,user:{id:seat+1,name,avatar:battleAvatar(seat),robot:+(seat > 0 && bots.includes(seat))}})),
+           boxs:config.ids.map(String),boxs_num:picked.length,
+           boxs_cover:Object.fromEntries(picked.map(pack=>[pack.id,pack.cover])),win_user:[]};
+       });
+diff --git a/streamer.cjs b/streamer.cjs
+index 2b1b6c2..1d80498 100644
+--- a/streamer.cjs
++++ b/streamer.cjs
+@@ -239,7 +239,7 @@ function rankedReferrals(referrals, campaign, now) {
+   const saved = campaign?.standings;
+   if (saved && (campaign.standingsComplete || saved.length >= creatorBoardSize)) return saved;
+   const useWindow = Boolean(campaign?.startsAt);
+-  const ranked = referrals.map(member => {
++  const ranked = referrals.filter(member => member.raceEligible !== false).map(member => {
+     const wagerCents = useWindow ? (member.events || []).reduce((sum, event) =>
+       event.date >= campaign.startsAt && event.date < Math.min(campaign.endsAt, now + 1) ? sum + event.cents : sum, 0)
+       : member.staked;
+diff --git a/weekly-race.cjs b/weekly-race.cjs
+index dce57a8..917e70d 100644
+--- a/weekly-race.cjs
++++ b/weekly-race.cjs
+@@ -58,7 +58,7 @@ function trackRaceStake(wallet, cents, now, epoch, monthlyEpoch = Infinity) {
+ }
+ 
+ function standings(entries, week, schedule = prizes, monthly = false) {
+-  return entries.map(({ id, name, wallet }) => ({ id, name, ...(monthly ? wallet.raceMonths : wallet.raceWeeks)?.[week] }))
++  return entries.filter(entry => entry.raceEligible !== false).map(({ id, name, wallet }) => ({ id, name, ...(monthly ? wallet.raceMonths : wallet.raceWeeks)?.[week] }))
+     .filter(entry => entry.cents > 0)
+     .sort((a, b) => b.cents - a.cents || a.reachedAt - b.reachedAt || a.id.localeCompare(b.id))
+     .map((entry, index) => ({ ...entry, prize: schedule[index] || 0 }));
+@@ -101,6 +101,9 @@ function decideRacePrize(context) {
+   const target = operation === 'pay-race-prize' ? 'paid' : 'disqualified';
+   const status = prizeDecision(winner, account.wallet, record, week, monthly);
+   if (status === target) return { replayed: true };
++  if (operation === 'pay-race-prize' && account.raceEligible === false) {
++    return { status: 403, error: 'Admin and streamer accounts are ineligible for race prizes.' };
++  }
+   if (status !== 'pending') return { status: 409, error: 'That prize has already been decided.' };
+ 
+   if (!record) {
