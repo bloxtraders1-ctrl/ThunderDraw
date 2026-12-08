@@ -2,6 +2,8 @@
 
 const { createHash, createPublicKey, randomBytes, verify } = require('node:crypto');
 
+const { AccountError, signupConsent } = require('./accounts.cjs');
+
 const flowLifetime = 600;
 const sessionLifetime = 12 * 3600;
 const randomToken = () => randomBytes(32).toString('base64url');
@@ -150,15 +152,27 @@ function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => fal
     for (const [token, entry] of challenges) if (entry.id === id) challenges.delete(token);
   }
 
-  function start(req, res, local, query) {
+  function start(req, res, local, query, signup = false) {
     const referral = query.get('ref');
-    const mode = query.get('mode') === 'signup' ? 'signup' : 'signin';
+    const mode = signup ? 'signup' : 'signin';
     const next = returnPath(local, query.get('returnTo'));
     if (!configured) return authError(res, local, next, mode, 'setup');
-    const invite = profiles.invite(referral);
-    if (referral?.trim() && !invite) return authError(res, local, next, 'signup', 'referral');
+    const json = (status, data) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      res.end(JSON.stringify(data));
+    };
+    const invite = signup && profiles.invite(referral);
+    let consent;
+    if (signup) {
+      if (referral?.trim() && !invite) return json(400, { message: 'Enter a valid invite code or leave it blank.' });
+      try { consent = signupConsent(query); }
+      catch (error) {
+        if (!(error instanceof AccountError)) throw error;
+        return json(error.status, { message: error.message });
+      }
+    }
     const token = randomToken();
-    const flow = { state: randomToken(), nonce: randomToken(), verifier: randomToken(), referral: invite, next, mode };
+    const flow = { state: randomToken(), nonce: randomToken(), verifier: randomToken(), referral: invite, next, mode, consent };
     flows.delete(getCookie(req, flowCookie));
     remember(flows, token, flow, flowLifetime);
     setCookie(res, flowCookie, token, flowLifetime);
@@ -168,7 +182,7 @@ function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => fal
       state: flow.state, nonce: flow.nonce, code_challenge: digest(flow.verifier, 'base64url'),
       code_challenge_method: 'S256', prompt: 'select_account'
     });
-    return redirect(res, destination.href);
+    return signup ? json(200, { location: destination.href }) : redirect(res, destination.href);
   }
 
   async function finish(req, res, local, query) {
@@ -190,11 +204,14 @@ function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => fal
         })
       });
       const verified = await identity(tokens.id_token, clientId, flow.nonce);
-      const account = profiles.get(verified.id);
+      const existing = profiles.get(verified.id);
+      const account = existing?.provider === 'google' ? existing
+        : flow.mode === 'signup' ? profiles.google(verified, flow.referral, flow.consent) : null;
       if (account?.provider !== 'google') return authError(res, local, flow.next, flow.mode, 'googleAccountRequired');
       return redirect(res, signIn(req, res, account, flow.next || '/en/account'));
-    } catch {
-      return authError(res, local, flow.next, flow.mode, 'failed');
+    } catch (error) {
+      const status = error instanceof AccountError && ['googleEmail', 'duplicate', 'terms'].includes(error.code) ? error.code : 'failed';
+      return authError(res, local, flow.next, flow.mode, status);
     }
   }
 

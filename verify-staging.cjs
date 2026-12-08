@@ -101,9 +101,28 @@ async function run() {
   assert.equal(profile.consent.termsVersion,termsVersion);assert.equal(profile.consent.ageSelfAttested,true);assert(Number.isSafeInteger(profile.consent.acceptedAt));
   const login=await fetch(origin+'/auth/signin',{method:'POST',headers:{origin,accept:'application/json'},body:new URLSearchParams({email,password:credentials.password})});assert.equal(login.status,200);
   const wallet=await fetch(origin+'/api/account/wallet',{headers:{cookie}});assert.equal(wallet.status,200);const balance=await wallet.json(); assert.equal(balance.balanceCents,100000,JSON.stringify(balance));
-  const page=await fetch(origin+'/en/wallet',{headers:{cookie}});assert.equal(page.status,200);const body=await page.text();assert.match(body,/Virtual credits only/);assert.match(body,/non-withdrawable virtual credits/);assert.doesNotMatch(body,/data-deposit-address/);
+  const page=await fetch(origin+'/en/wallet',{headers:{cookie}});assert.equal(page.status,200);const body=await page.text();assert.match(body,/Cash play, deposits, and withdrawals are unavailable./);assert.match(body,/non-withdrawable virtual credits/);assert.doesNotMatch(body,/data-deposit-address/);
   const home=await fetch(origin+'/en'); assert.equal(home.status,200);
   const homeHtml=await home.text();
+  assert.ok(homeHtml.includes('Explore mystery boxes.'), 'Homepage hero reflects current availability');
+  assert.ok(homeHtml.includes('Open packs, play case battles, and explore Originals. Drop values go straight to your wallet.'), 'Homepage explains direct wallet credits');
+  assert.ok(homeHtml.includes('Cash play, deposits, and withdrawals are unavailable.'), 'Homepage still displays payment status');
+  assert.ok(homeHtml.includes(String.raw`\"children\":\"20,000\"}]]}],\" Monthly Race\"`), 'Homepage advertises the real configured monthly total');
+  assert.ok(!homeHtml.includes('62,000'), 'The old race total is gone');
+  const monthly = await fetch(origin + '/en/race?period=monthly');
+  assert.equal(monthly.status, 200);
+  assert.match(await monthly.text(), /\$20,000 Monthly Race/);
+  for (const route of ['/en/inventory', '/en/cart', '/en/account/exchange']) {
+    const legacy = await fetch(origin + route, { redirect: 'manual' });
+    assert.equal(legacy.status, 303, route);
+    assert.equal(legacy.headers.get('location'), '/en/wallet');
+  }
+  assert.equal((await fetch(origin + '/_local/cart.js')).status, 404);
+  assert.equal((await fetch(origin + '/api/account/cart')).status, 410);
+
+  for (const claim of ['Real prizes.', 'cash out instantly', 'ship it home or cash out its value in crypto']) {
+    assert.ok(!homeHtml.includes(claim), 'Homepage must not promise ' + claim);
+  }
   const paymentIcons=homeHtml.match(/<ul class="td-site-footer-payments"[^>]*>([\s\S]*?)<\/ul>/)?.[1];
   assert.ok(paymentIcons);
   assert.deepEqual([...paymentIcons.matchAll(/<span role="img" aria-label="([^"]+)"/g)].map(match=>match[1]),
@@ -112,7 +131,7 @@ async function run() {
   assert.equal((await fetch(origin+'/wallet-deposit.cjs')).status,404);
   for (const endpoint of ['/auth/deposit','/auth/withdraw-cash','/auth/withdraw-affiliate']) {const r=await fetch(origin+endpoint,{method:'POST',headers:{origin,cookie},body:new URLSearchParams({amount:'100'})});assert.equal(r.status,403,endpoint);}
   assert.equal((await fetch(origin+'/Noope-admin',{headers:{cookie}})).status,404);
-  for(const route of ['/en','/en/mystery-boxes','/en/mystery-boxes/3','/en/case-battles','/en/case-battles/create','/en/limbo']) {const r=await fetch(origin+route,{headers:{cookie}}); assert.equal(r.status,200,route);const html=await r.text();assert.match(html,/Virtual credits only/,route);assert.doesNotMatch(html,/PRIVATE STAGING/,route);}
+  for(const route of ['/en','/en/mystery-boxes','/en/mystery-boxes/3','/en/case-battles','/en/case-battles/create','/en/limbo']) {const r=await fetch(origin+route,{headers:{cookie}}); assert.equal(r.status,200,route);const html=await r.text();assert.match(html,/Cash play, deposits, and withdrawals are unavailable./,route);assert.doesNotMatch(html,/PRIVATE STAGING/,route);}
   console.log('PASS: health, security headers, signup and sign-in, virtual wallet, all crypto methods and private addresses, staged payments and OAuth disabled, uncapped tips and 5× turnover, admin default-deny, six main page routes.');
  } finally {if(child) child.kill();if(testId){const file='.td-accounts/profiles.json';fs.writeFileSync(file,JSON.stringify(JSON.parse(fs.readFileSync(file,'utf8')).filter(x=>x.id!==testId)),{mode:0o600});fs.rmSync('.td-accounts/'+testId+'.json',{force:true});}}
 }

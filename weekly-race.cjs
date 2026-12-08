@@ -14,9 +14,9 @@ const monthly20000 = [5000,3000,2200,1600,1200,1000,850,750,650,550,500,450,400,
   .map(dollars => dollars * 100);
 const monthly10000 = monthly20000.map(prize => prize / 2);
 
-function racePrizes(start, { formatWeek, bonusWeek = formatWeek, raisedWeek = Infinity, revisedPeriod = Infinity, monthly = false }, record) {
+function racePrizes(start, { formatWeek, bonusWeek = formatWeek, raisedWeek = Infinity, revisedPeriod = Infinity, monthlyRestoredPeriod = Infinity, monthly = false }, record) {
   if (record?.prizes) return record.prizes;
-  if (monthly) return start >= revisedPeriod ? monthly10000 : monthly20000;
+  if (monthly) return start >= revisedPeriod && start < monthlyRestoredPeriod ? monthly10000 : monthly20000;
   if (start >= revisedPeriod) return weekly2500;
   if (start >= raisedWeek) return weekly3000;
   if (start >= bonusWeek) return prizes;

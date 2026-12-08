@@ -43,14 +43,15 @@ const statIcons = [
   'M4 6h12v10H4zm3 10V8m3 8V8m3 8V8M2 6l8-4 8 4'
 ];
 const notices = {
-  googleAccountRequired: 'This Google account is not linked to an existing ThunderDraw account. You can create an account with email.',
+  googleEmail: 'Choose a Google account with a verified email address.',
+  googleAccountRequired: 'This Google account does not have a ThunderDraw profile yet. Open Sign up to continue with Google.',
   setup: 'Google sign-in needs a local configuration. You can sign in with email here.',
   expired: 'Your Google sign-in expired. Try again.',
   factorExpired: 'Your verification session ended. Sign in again for a new code prompt.',
   cancelled: 'Google sign-in was cancelled.',
   failed: 'Google sign-in failed. Try again.',
   credentials: 'The email or password is incorrect.',
-  duplicate: 'An account already uses this email. Try signing in.',
+  duplicate: 'This email already has a ThunderDraw account. Use your original sign-in method.',
   name: 'Use 2–32 characters for your display name.',
   email: 'Enter a valid email address.',
   terms: 'Confirm your age and accept the current Terms & Conditions to create an account.',
@@ -81,6 +82,18 @@ function authControls(mode, configured, referral, status, initial) {
     <h2>${signingUp ? 'Create your account' : 'Sign in to ThunderDraw'}</h2>
     ${initial === mode ? notice(status) : ''}
     ${configured && !signingUp ? '<a class="td-google-button" data-google-start href="/auth/google/start">Continue with Google</a><div class="td-auth-divider">or continue with email</div>' : ''}
+    ${configured && signingUp ? `<details><summary>Sign up with Google</summary>
+      <form method="post" action="/auth/google/signup" data-thunder-auth data-google-signup-form>
+        <input type="hidden" name="termsVersion" value="${escapeHTML(termsVersion)}">
+        <label>Invite code (optional)<input name="ref" value="${escapeHTML(referral)}" maxlength="20"></label>
+        <div class="td-auth-consent"><input id="td-google-consent" type="checkbox" name="acceptTerms" value="1" required>
+          <div><label for="td-google-consent">I confirm I am at least 18 (or the higher legal minimum age in my location) and agree to the Terms &amp; Conditions.</label>
+          <p><a href="/en/policies/tac" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> · <a href="/en/policies/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy policy</a></p></div>
+        </div>
+        <p class="td-auth-notice" data-auth-error role="alert" hidden></p>
+        <button class="td-google-button" type="submit">Continue with Google</button>
+      </form>
+    </details>` : ''}
     <form method="post" action="/auth/${signingUp ? 'signup' : 'signin'}" data-thunder-auth>
       ${signingUp ? '<label>Display name<input name="name" autocomplete="nickname" minlength="2" maxlength="32" required></label>' : ''}
       <label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label>

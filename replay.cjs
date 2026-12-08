@@ -42,7 +42,7 @@ const walletPages = require('./wallet-pages.cjs');
 const { migrateInventory, creditDrops } = require('./cash-settlement.cjs');
 const { adminRoute, isAdmin, adminPage } = require('./admin-page.cjs');
 const { accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance } = require('./account-controls.cjs');
-const { weekStart, raceWindow, trackRaceStake, decideRacePrize } = require('./weekly-race.cjs');
+const { weekStart, raceWindow, racePrizes, trackRaceStake, decideRacePrize } = require('./weekly-race.cjs');
 const { racePage, creatorRacePage } = require('./race-page.cjs');
 const { cooldown, progression, addWager, awardLevelBonuses, welcomeAvailable, rewardPackLadder, rewardPackStatus, rankForPackSlot } = require('./levels.cjs');
 const { rewardsPage } = require('./rewards-page.cjs');
@@ -163,8 +163,9 @@ const raceBonusWeek = weekStart(initializeClock(path.join(accountsDirectory, 'we
 const raisedWeek = weekStart(initializeClock(path.join(accountsDirectory, 'weekly-race-3000.json')), raceEpoch);
 const weekly2500Start = weekStart(initializeClock(path.join(accountsDirectory, 'weekly-race-2500.json')), raceEpoch);
 const monthly10000Start = raceWindow(initializeClock(path.join(accountsDirectory, 'monthly-race-10000.json')), monthlyRaceEpoch, true);
+const monthly20000Restored = raceWindow(initializeClock(path.join(accountsDirectory, 'monthly-race-20000-restored.json')), monthlyRaceEpoch, true);
 const raceConfig = period => period === 'monthly'
-  ? { epoch: monthlyRaceEpoch, monthly: true, revisedPeriod: monthly10000Start }
+  ? { epoch: monthlyRaceEpoch, monthly: true, revisedPeriod: monthly10000Start, monthlyRestoredPeriod: monthly20000Restored }
   : { epoch: raceEpoch, formatWeek: raceFormatWeek, bonusWeek: raceBonusWeek, raisedWeek, revisedPeriod: weekly2500Start };
 const upgraderEnabled = false;
 const rewardsEpoch = initializeClock(rewardsClockFile);
@@ -573,7 +574,7 @@ const creatorRacePrefix = '/creator-leaderboard/';
 const creatorRaceURL = handle => creatorRacePrefix + encodeURIComponent(handle);
 const raceAssets = '<link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/race.js"></script>';
 const accountRoutes = new Set(['/en/account', '/en/account/activity', '/en/account/payments', '/en/account/security',
-  '/en/account/exchange', '/en/account/unboxing', '/en/account/battles', '/en/account/originals', '/en/wallet', '/en/affiliate', '/en/join', '/en/race', '/en/raffles', '/en/streamer']);
+  '/en/account/unboxing', '/en/account/battles', '/en/account/originals', '/en/wallet', '/en/affiliate', '/en/join', '/en/race', '/en/raffles', '/en/streamer']);
 const credentialRoutes = new Set(['/auth/signin', '/auth/signup', '/auth/profile', '/auth/claim', '/auth/invite', '/auth/referral-code', '/auth/sign-out']);
 const redirectTo = (res, location) => {
   res.writeHead(303, { Location: location, 'Cache-Control': 'no-store' });
@@ -850,8 +851,6 @@ const localAssets = {
   '/_local/race-banner.svg':['product/race-banner.svg','image/svg+xml'],
   '/_local/admin.css':['product/admin.css','text/css'],
   '/_local/payment-copy.js':['product/payment-copy.js','application/javascript'],
-  '/_local/cart.js':['product/cart.js','application/javascript'],
-  '/_local/cart.css':['product/cart.css','text/css'],
   '/_local/wallet.js':['product/wallet.js','application/javascript'],
   '/_local/wallet.css':['product/wallet.css','text/css'],
   '/_local/account.js':['product/account.js','application/javascript'],
@@ -909,6 +908,43 @@ function localize(value) {
   }
   return value.replaceAll('SharkDraw','ThunderDraw');
 }
+
+const homeDropCopy = [
+  ['Virtual boxes. Real prizes.', 'Explore mystery boxes.'],
+  ['Win authenticated watches, graded cards, collectibles, and more. Ship your prizes or cash out instantly.',
+    'Open packs, play case battles, and explore Originals. Drop values go straight to your wallet.'],
+  ['- Unbox Luxury Goods and Win Big', '— Packs, Case Battles, and Originals'],
+  ['where every case opening gives you a chance to win items shipped directly to you.',
+    'where you can open packs and credit digital drop values to your wallet.'],
+  ['Pick a mystery box, reveal a real item, then ship it home or cash out its value in crypto.',
+    'Choose a mystery box, check its drop odds, and watch the reveal.'],
+  ['Open it and watch the reveal. You always walk away with a real, authenticated item.',
+    'Open the box and watch the reveal. The drop value goes straight to your wallet.'],
+  ['Ship or cash out in crypto', 'See your result'],
+  ['Ship it home, or instantly cash its value out to your balance in crypto and open the next box.',
+    'View your drop and its value in your opening history.'],
+  ['Purchase these virtual boxes from the ThunderDraw online store for a chance to win items ranging from everyday goods to high-end luxury products like Louis Vuitton bags and trendy electronics.',
+    'Each box has a list of digital drops with their values and odds.'],
+  ['You can start with regular online mystery box opening, where you select a box and open it to win valuable real-world products.',
+    'Choose a mystery box to reveal a digital drop. Its value goes directly to your wallet.'],
+  ['For a more competitive edge, try case battles, where you and other players open boxes simultaneously—the player with the highest total item value wins all items opened by both players.',
+    'In case battles, players open boxes simultaneously and results settle to the wallet according to the battle rules.'],
+  ['Items in real mystery boxes can range from everyday goods to high-end luxury items like cars, shoes, gaming gear, and watches. It\'s a simple yet exciting way to try your luck and discover valuable prizes.',
+    'ThunderDraw packs reveal digital drops. Each drop has a displayed value and published chance.'],
+  ['ThunderDraw offers exchange systems where you can trade unwanted items for platform credits or upgrade items.',
+    'Digital drops credit the wallet directly.'],
+  ['Can I exchange prizes I don\'t want?', 'Where does the value of a drop go?'],
+  ['A new case-opening site built on shared FlameCase core logic.',
+    'Explore ThunderDraw mystery boxes, case battles, and Originals.'],
+];
+
+const homePaymentCopy = [
+  ['On ThunderDraw, you can use traditional payment methods such as credit cards, including Visa and MasterCard. This ensures users can conveniently add funds using familiar and trusted methods.',
+    'Deposits and withdrawals are currently unavailable.'],
+  ['Once your account is set up, you need to deposit funds.', 'You can try existing demo modes after opening a game.'],
+  ['ThunderDraw accepts multiple payment methods, including credit cards and various cryptocurrencies such as Bitcoin and Ethereum, so you can easily fund your account and start playing.',
+    'View the wallet for current payment availability.'],
+];
 
 function battleCreateAssets(account) {
   const policy = account ? sponsorPolicy(account, readLocalWallet(accountWalletPath(account.id))) : { max: 100 };
@@ -1094,7 +1130,7 @@ const server = http.createServer(async (req,res) => {
       let html=String(data);
       html = html.replace(/<head\b[^>]*>/i, '$&<link rel="stylesheet" href="/_local/staging.css">');
       if (!paymentsEnabled) {
-        html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">Virtual credits only · Deposits and withdrawals unavailable</aside>');
+        html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">Cash play, deposits, and withdrawals are unavailable.</aside>');
       }
       if (route && /^\/en\/(?:mystery-boxes|case-battles|raffles|streamer|coinflip|limbo|mines|towers|keno|blackjack|item-upgrader)(?:\/|$)/.test(route)) {
         html = html.replace(/<head\b[^>]*>/i, tag => tag +
@@ -1166,7 +1202,7 @@ const server = http.createServer(async (req,res) => {
       return send(403, 'application/json', '{"message":"Deposits and withdrawals are unavailable."}');
     }
     if (/^\/(?:en\/)?auth\/google(?:\/|$)/i.test(route)) {
-      if (!googleAuth.configured || req.method !== 'GET') {
+      if (!googleAuth.configured || (req.method !== 'GET' && !(route === '/auth/google/signup' && req.method === 'POST'))) {
         return send(403, 'text/plain', 'Google sign-in is unavailable for this request.');
       }
     }
@@ -1678,8 +1714,10 @@ const server = http.createServer(async (req,res) => {
       if (wantsJSON) return json({ ...result, ...playWallet(readLocalWallet(walletPath)), ...(result.items && { cashPayout: result.items.reduce((sum, item) => sum + item.cents, 0), promoPayout: 0 }) });
       return redirectTo(res, '/en/raffles?' + (result.id ? 'claim=' + result.id : 'bonus=1'));
     }
-    if (route === '/en/inventory' || route === '/_local/inventory') return redirectTo(res, '/en/wallet');
-    if (route === '/api/account/cart') return send(410, 'application/json', '{"message":"Inventory has been retired. Pack payouts go straight to your wallet."}');
+    if (req.method === 'GET' && (/^(?:\/en)?\/(?:inventory|cart|account\/exchange)\/?$/.test(routeName) ||
+        routeName === '/_local/inventory')) return redirectTo(res, '/en/wallet');
+    if (/^\/_local\/cart\.(?:css|js)$/.test(routeName)) return send(404, 'text/plain', 'Page not found.');
+    if (route === '/api/account/cart') return send(410, 'application/json', '{"message":"Pack payouts go straight to your wallet."}');
     if (req.method === 'GET' && /^\/(?:en\/)?profile(?:\/|$)/.test(route)) {
       const tab = route.replace(/^\/(?:en\/)?profile\/?/, '').replace(/\/$/, '');
       const destination = !tab || tab === 'account' ? '/en/account' : '/en/account/' + tab;
@@ -1780,6 +1818,16 @@ const server = http.createServer(async (req,res) => {
     }
     if (req.method === 'GET' && /^\/en\/auth\/google\/(?:start|callback)$/.test(route)) {
       return redirectTo(res, route.slice('/en'.length) + url.search);
+    }
+    if (route === '/auth/google/signup' && req.method === 'POST') {
+      if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open ThunderDraw to start Google signup."}');
+      let fields;
+      try { fields = await credentialFields(req); }
+      catch (error) {
+        if (!(error instanceof AccountError)) throw error;
+        return send(error.status, 'application/json', JSON.stringify({ message: error.message }));
+      }
+      return googleAuth.start(req, res, local, fields, true);
     }
     if (route === '/auth/google/start' && req.method === 'GET') return googleAuth.start(req, res, local, url.searchParams);
     if (route === '/auth/google/callback' && req.method === 'GET') return await googleAuth.finish(req, res, local, url.searchParams);
@@ -2508,6 +2556,24 @@ const server = http.createServer(async (req,res) => {
       if (/^(text\/|application\/(javascript|json))/.test(entry.type) || entry.type.includes('svg')) {
         data = data.toString('utf8');
         if (home || !entry.type.includes('text/html')) data = localize(data);
+        if (home) {
+          const config = raceConfig('monthly');
+          const month = raceWindow(Date.now(), config.epoch, true);
+          const pool = racePrizes(month, config, readRaceJournal(monthlyRaceFile)[month])
+            .reduce((total, prize) => total + prize, 0);
+          const amount = new Intl.NumberFormat('en-US').format(pool / 100);
+          data = data.replace(String.raw`\"children\":\"62,000\"}]]}],\" Race\"`,
+            String.raw`\"children\":\"${amount}\"}]]}],\" Monthly Race\"`)
+            .replaceAll(String.raw`\"href\":\"/race\"`, String.raw`\"href\":\"/en/race?period=monthly\"`)
+            .replace('animate-fade-in-up whitespace-nowrap text-2xl font-bold opacity-0 @sm:text-3xl @md:text-4xl',
+              'animate-fade-in-up leading-tight text-2xl font-bold opacity-0 @sm:text-3xl @md:text-4xl')
+            .replace('Play any game to join our weekly and monthly races. On ThunderDraw, rank by spend to win generous prizes.',
+              'Climb the monthly leaderboard through qualifying play.');
+          for (const [captured, current] of homeDropCopy) data = data.replaceAll(captured, current);
+          if (!paymentsEnabled) {
+            for (const [captured, current] of homePaymentCopy) data = data.replaceAll(captured, current);
+          }
+        }
         // The captured battle list has a third-party live feed. The local replay serves the list over HTTP.
         if (remote.origin === original && /^\/_next\/static\/immutable\/chunks\/(?:08qthn9vq48sa|2s_t36a_2al3o)\.js$/.test(remote.pathname)) {
           data = data.replace(/"BATTLE_LIST_WS_URL",0,[a-zA-Z_$][\w$]*/, '"BATTLE_LIST_WS_URL",0,""');

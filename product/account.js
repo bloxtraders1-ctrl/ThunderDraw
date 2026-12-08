@@ -46,10 +46,7 @@ document.addEventListener('click', event => {
     event.preventDefault();
     event.stopImmediatePropagation();
     const url = new URL('/auth/google/start', location.origin);
-    const referral = new URL(google.href).searchParams.get('ref');
-    if (referral) url.searchParams.set('ref', referral);
     url.searchParams.set('returnTo', location.pathname + location.search + location.hash);
-    if (google.hasAttribute('data-google-signup')) url.searchParams.set('mode', 'signup');
     location.assign(url.href);
     return;
   }
@@ -106,14 +103,6 @@ document.addEventListener('click', async event => {
   }
 });
 
-document.addEventListener('input', event => {
-  if (!event.target.matches('[data-auth-pane="signup"] input[name="ref"]')) return;
-  const link = event.target.closest('[data-auth-pane]').querySelector('[data-google-signup]');
-  if (!link) return;
-  const referral = event.target.value.trim().toUpperCase();
-  link.href = '/auth/google/start' + (referral ? '?ref=' + encodeURIComponent(referral) : '');
-});
-
 document.addEventListener('submit', async event => {
   const form = event.target;
   if (form.matches('[data-menu-invite]')) {
@@ -149,12 +138,20 @@ document.addEventListener('submit', async event => {
   submit.disabled = true;
   const error = form.querySelector('[data-auth-error]');
   error.hidden = true;
+  const body = new URLSearchParams(new FormData(form));
+  const googleSignup = form.hasAttribute('data-google-signup-form');
+  if (googleSignup) body.set('returnTo', location.pathname + location.search + location.hash);
   try {
     const response = await fetch(form.action, {
-      method: 'POST', headers: { Accept: 'application/json' },
-      body: new URLSearchParams(new FormData(form))
+      method: 'POST', headers: { Accept: 'application/json' }, body
     });
     const result = await response.json();
+    if (googleSignup && response.ok) {
+      const consentURL = new URL(result.location);
+      if (consentURL.origin !== 'https://accounts.google.com') throw new Error('Invalid sign-in destination.');
+      location.assign(consentURL.href);
+      return;
+    }
     if (response.ok && result.location === '/en/account/verify') {
       location.assign(result.location);
       return;

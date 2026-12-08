@@ -32,6 +32,14 @@ class AccountError extends Error {
   }
 }
 
+function signupConsent(fields) {
+  if (fields.getAll('acceptTerms').length !== 1 || fields.get('acceptTerms') !== '1' ||
+      fields.getAll('termsVersion').length !== 1 || fields.get('termsVersion') !== termsVersion) {
+    throw new AccountError('terms', 'Confirm that you are at least 18, meet the applicable minimum age and accept the current Terms & Conditions.');
+  }
+  return { termsVersion, acceptedAt: Date.now(), ageSelfAttested: true };
+}
+
 function createAccounts(directory) {
   const store = path.join(directory, 'profiles.json');
   const lock = store + '.lock';
@@ -100,10 +108,7 @@ function createAccounts(directory) {
   }
 
   async function signUp(fields) {
-    if (fields.getAll('acceptTerms').length !== 1 || fields.get('acceptTerms') !== '1' ||
-        fields.getAll('termsVersion').length !== 1 || fields.get('termsVersion') !== termsVersion) {
-      throw new AccountError('terms', 'Confirm that you are at least 18, meet the applicable minimum age and accept the current Terms & Conditions.');
-    }
+    const consent = signupConsent(fields);
     const name = normalizeName(fields.get('name'));
     const email = normalizeEmail(fields.get('email'));
     const password = fields.get('password') || '';
@@ -124,7 +129,7 @@ function createAccounts(directory) {
       }
       return newProfile(profiles, {
         id: randomBytes(32).toString('hex'), name, email, provider: 'email', salt, hash,
-        consent: { termsVersion, acceptedAt: Date.now(), ageSelfAttested: true }
+        consent
       }, referral);
     });
   }
@@ -140,17 +145,23 @@ function createAccounts(directory) {
     return profile;
   }
 
-  function google(identity, referral) {
-    const existing = get(identity.id);
-    if (existing) return existing;
+  function google(identity, referral, consent) {
     return change(profiles => {
       const existing = profiles.find(profile => profile.id === identity.id);
-      if (existing) return existing;
+      if (existing?.provider === 'google') return existing;
+      const email = normalizeEmail(identity.email);
+      if (!validEmail(email)) throw new AccountError('googleEmail', 'Choose a Google account with a verified email address.');
+      if (existing || profiles.some(profile => profile.email === email)) {
+        throw new AccountError('duplicate', 'This email already has an account. Use your original sign-in method.', 409);
+      }
+      if (consent?.termsVersion !== termsVersion || consent.ageSelfAttested !== true || !Number.isSafeInteger(consent.acceptedAt)) {
+        throw new AccountError('terms', 'Accept the current Terms & Conditions before creating an account.');
+      }
       const name = normalizeName(identity.name).slice(0, 32);
       const walletAlreadyExists = fs.existsSync(path.join(directory, identity.id + '.json'));
       return newProfile(profiles, {
         id: identity.id, name: validName(name) ? name : 'ThunderDraw player',
-        email: normalizeEmail(identity.email), provider: 'google'
+        email, provider: 'google', consent
       }, walletAlreadyExists ? '' : referral);
     });
   }
@@ -227,4 +238,4 @@ function createAccounts(directory) {
   return { signUp, signIn, google, update, get, referrals, invite, bindInvite, updateInvite, list };
 }
 
-module.exports = { createAccounts, AccountError, avatars, affiliateRate, minimumAffiliateClaimCents, affiliateWithdrawalBalance };
+module.exports = { signupConsent, createAccounts, AccountError, avatars, affiliateRate, minimumAffiliateClaimCents, affiliateWithdrawalBalance };

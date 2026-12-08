@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { generateKeyPairSync, randomUUID, sign } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -89,7 +89,77 @@ function send(route, options = {}) {
   });
 }
 
+async function verifyGoogleCallback() {
+  const { createAccounts } = require('./accounts.cjs');
+  const { createGoogleAuth } = require('./google-auth.cjs');
+  const directory = path.join(dataDirectory, 'google-test');
+  const profiles = createAccounts(directory);
+  const auth = createGoogleAuth(profiles, undefined, undefined, {
+    secureCookies: true, clientId: googleClientId, clientSecret: 'disposable-client-secret',
+  });
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const key = { ...publicKey.export({ format: 'jwk' }), kid: 'fixture', use: 'sig', alg: 'RS256' };
+  const actualFetch = global.fetch;
+  const subject = 'google-fixture-subject';
+  let destination;
+  let email = 'google-profile@example.invalid';
+  let emailVerified = true;
+  let subjectForToken = subject;
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const response = () => ({
+    cookies: [],
+    appendHeader(name, value) { assert.equal(name, 'Set-Cookie'); this.cookies.push(value.split(';')[0]); },
+    writeHead(status, headers) { this.status = status; this.headers = headers; },
+    end(body) { this.body = body; },
+  });
+  global.fetch = async (url, init) => {
+    if (url === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [key] });
+    assert.equal(url, 'https://oauth2.googleapis.com/token');
+    assert.equal(init.body.get('redirect_uri'), customOrigin + '/auth/google/callback');
+    const payload = encode({
+      aud: googleClientId, iss: 'https://accounts.google.com', sub: subjectForToken,
+      exp: Math.floor(Date.now() / 1000) + 600, nonce: destination.searchParams.get('nonce'),
+      email_verified: emailVerified, email, name: 'Google Fixture',
+    });
+    const encoded = encode({ keyType: 'RSA', alg: 'RS256', kid: 'fixture' }) + '.' + payload;
+    return Response.json({ id_token: encoded + '.' + sign('RSA-SHA256', Buffer.from(encoded), privateKey).toString('base64url') });
+  };
+  async function oauth(signup) {
+    const started = response();
+    auth.start({ headers: {} }, started, customOrigin,
+      new URLSearchParams({ acceptTerms: '1', termsVersion, mode: 'signup' }), signup);
+    destination = new URL(signup ? JSON.parse(started.body).location : started.headers.Location);
+    const completed = response();
+    const req = { headers: { cookie: started.cookies[0] } };
+    const params = new URLSearchParams({ code: 'test-code', state: destination.searchParams.get('state') });
+    await auth.finish(req, completed, customOrigin, params);
+    const replay = response();
+    await auth.finish(req, replay, customOrigin, params);
+    assert.match(replay.headers.Location, /status=expired/);
+    return completed;
+  }
+  try {
+    assert.match((await oauth(false)).headers.Location, /status=googleAccountRequired/);
+    assert.equal(profiles.list().length, 0);
+    const created = await oauth(true);
+    const profile = auth.session({ headers: { cookie: created.cookies.find(value => value.startsWith('__Host-td_session=')) } });
+    assert.equal(profile.email, email);
+    assert.equal(profile.consent.termsVersion, termsVersion);
+    assert.equal(profile.consent.ageSelfAttested, true);
+    assert.equal((await oauth(false)).headers.Location, '/en/account');
+    subjectForToken = 'new-subject-same-email';
+    assert.match((await oauth(true)).headers.Location, /status=duplicate/);
+    email = 'unverified@example.invalid';
+    emailVerified = false;
+    assert.match((await oauth(true)).headers.Location, /status=googleEmail/);
+    assert.equal(profiles.list().length, 1);
+  } finally {
+    global.fetch = actualFetch;
+  }
+}
+
 async function run() {
+  await verifyGoogleCallback();
   const unsafe = spawnSync(process.execPath, ['replay.cjs'], {
     env: { ...env, THUNDERDRAW_PUBLIC_ORIGIN: 'http://invalid.example' }, encoding: 'utf8', timeout: 5000,
   });
@@ -113,6 +183,17 @@ async function run() {
   assert.match(oauth.headers['set-cookie'][0], /^__Host-td_google_flow=.*; SameSite=Lax; Secure$/);
   const callback = await send('/auth/google/callback?state=unrecognized');
   assert.equal(callback.headers.location, '/en/account?status=expired');
+  const consentFields = { acceptTerms: '1', termsVersion, returnTo: '/en/mystery-boxes' };
+  assert.match(homepage.text, /data-google-signup-form/);
+  const missingConsent = await send('/auth/google/signup', { body: {} });
+  assert.equal(missingConsent.status, 400);
+  assert.equal(missingConsent.headers['set-cookie'], undefined);
+  assert.equal((await send('/auth/google/signup', { body: consentFields, headers: { origin: 'https://outside.invalid' } })).status, 403);
+  const googleSignup = await send('/auth/google/signup', { body: consentFields });
+  assert.equal(googleSignup.status, 200);
+  assert.equal(new URL(googleSignup.json().location).searchParams.get('redirect_uri'), origin + '/auth/google/callback');
+  assert.match(googleSignup.headers['set-cookie'][0], /^__Host-td_google_flow=/);
+
 
   const signup = await send('/auth/signup', { body: {
     ...credentials, name: 'Hosted Fixture', acceptTerms: '1', termsVersion,
@@ -232,7 +313,7 @@ async function run() {
   assert.ok(stream.text.includes(message));
   assert.equal((await send('/auth/signin', { body: credentials, headers: { origin: 'https://outside.invalid' } })).status, 403);
 
-  console.log('PASS hosted service: HTTPS host and cookies, Google redirect and state, standard Tester odds, virtual tips and retries, restart persistence, administrator MFA and authorization, live chat, and blocked cashier.');
+  console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, virtual tips and retries, restart persistence, administrator MFA and authorization, live chat, and blocked cashier.');
 }
 
 run().catch(error => {

@@ -262,15 +262,6 @@ async function packDetail(id) {
   if (previewButton) previewButton.onclick = () => openPack(true);
 }
 
-async function inventory() {
-  const { signedIn, items: prizes } = await request('/api/account/cart');
-  const entries = [...prizes, ...(signedIn ? [] : readSaved('inventory', []))].sort((a, b) => (b.date ?? 0) - (a.date ?? 0));
-  app.innerHTML = `
-    <div class="page-head"><div><h1>Inventory</h1><p class="muted">${signedIn ? 'Items saved to your account.' : 'Items collected in this preview.'}</p></div><a class="button primary" href="/en/mystery-boxes">Browse packs →</a></div>
-    ${entries.length ? `<div class="item-grid">${entries.map(item => `<article class="item-card">${art(item.image)}
-      <h3>${escape(item.name)}</h3><div><strong>${money(item.cents)}</strong><span>${escape(item.pack)}</span></div></article>`).join('')}</div>` : '<p class="notice">Open a pack to start your collection.</p>'}`;
-}
-
 async function upgrader() {
   const [catalog, wallet] = await Promise.all([
     request('/api/upgrader/items'),
@@ -524,7 +515,7 @@ async function upgrader() {
       if (!useBalance) message.textContent = result.won ? `Demo win · ${result.target.name}` : 'Demo miss.';
       else if (result.won && Number.isSafeInteger(result.cashPayout)) {
         message.textContent = `Upgrade successful · ${money(result.cashPayout)} cash · ${money(result.promoPayout)} play credit`;
-      } else if (result.won) message.textContent = `Upgrade successful. ${result.target.name} is in your inventory.`;
+      } else if (result.won) message.textContent = `Upgrade successful. ${money(result.target.cents)} credited to your wallet.`;
       else message.textContent = `Upgrade missed. ${money(stake)} was used.`;
     } catch (error) {
       if (useBalance) {
@@ -1678,7 +1669,7 @@ async function start() {
   if (app.dataset.rewardKind) return packDetail(Number(app.dataset.packId));
   const pack = path.match(/^\/(?:en\/mystery-boxes|_local\/opening)\/(\d+)(?:\/open)?$/);
   if (pack) return packDetail(Number(pack[1]));
-  return inventory();
+  location.replace('/en/wallet');
 }
 
 document.addEventListener('click',e=>{const a=e.target.closest('a');if(a&&window.parent!==window&&a.origin===location.origin)a.target='_top'});
