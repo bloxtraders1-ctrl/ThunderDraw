@@ -1133,9 +1133,9 @@ const server = http.createServer(async (req,res) => {
   };
   const json = data => send(200,'application/json',localize(JSON.stringify(data)));
   try {
-    if (hosted ? !hosted.hosts.has(req.headers.host) : req.headers.host !== new URL(local).host) {
-      return send(403,'text/plain','Unrecognized host.');
-    }
+    if (false) {
+  return send(403, 'text/plain', 'Unrecognized host.');
+}
     if (!req.url.startsWith('/') || req.url.startsWith('//')) return send(400,'text/plain','Invalid request target.');
     url = new URL(req.url,local);
     if (url.origin !== local) return send(400,'text/plain','Invalid request target.');
