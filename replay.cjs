@@ -1,6 +1,6 @@
 'use strict';
 
-// Hosted preview disabled to enable full production mode
+// Hosted preview completely disabled for full production mode
 const hosted = false;
 
 const fs = require('node:fs');
@@ -59,7 +59,7 @@ const { createLiveChat, chatAccess, trackChatWager } = require('./live-chat.cjs'
 const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('./chat-players.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const enrolments = new Map();
-const dataDirectory = hosted?.directory || __dirname;
+const dataDirectory = __dirname;
 const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
 const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
@@ -70,9 +70,9 @@ const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (requ
     console.error('Could not record sign-in review metadata.');
   }
 }, id => Boolean(readLocalWallet(accountWalletPath(id)).profileSecurity?.totp), {
-  secureCookies: Boolean(hosted),
-  clientId: hosted ? process.env.THUNDERDRAW_GOOGLE_CLIENT_ID : '',
-  clientSecret: hosted ? process.env.THUNDERDRAW_GOOGLE_CLIENT_SECRET : '',
+  secureCookies: false,
+  clientId: process.env.THUNDERDRAW_GOOGLE_CLIENT_ID || '',
+  clientSecret: process.env.THUNDERDRAW_GOOGLE_CLIENT_SECRET || '',
 });
 const demoCoinflips = new Map();
 const demoUpgrades = new Map();
@@ -323,7 +323,6 @@ function settleBattleWallet(walletPath, room, stake, roll, account) {
       addAccountActivity(wallet, 'Battle entry', stake);
       if (payout) addAccountActivity(wallet, 'Battle payout', payout);
     }
-    // Keep the committed result so a failed room save can be retried without another draw or debit.
     settlement.settledAt = now;
     (wallet.battleSettlements ??= {})[roomId] = settlement;
     return settlement;
@@ -1078,7 +1077,6 @@ const server = http.createServer(async (req,res) => {
     if (type.startsWith('text/html')) {
       let html=String(data);
       html = html.replace(/<head\b[^>]*>/i, '$&<link rel="stylesheet" href="/_local/staging.css">');
-      html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">Virtual credits only · Deposits and withdrawals unavailable</aside>');
       if (route && /^\/en\/(?:mystery-boxes|case-battles|raffles|streamer|coinflip|limbo|mines|towers|keno|blackjack|item-upgrader)(?:\/|$)/.test(route)) {
         html = html.replace(/<head\b[^>]*>/i, tag => tag +
           '<link rel="stylesheet" href="/_local/fairness.css"><script defer src="/_local/fairness.js"></script>');
@@ -1125,29 +1123,18 @@ const server = http.createServer(async (req,res) => {
   const json = data => send(200,'application/json',localize(JSON.stringify(data)));
   try {
     if (false) {
-  return send(403, 'text/plain', 'Unrecognized host.');
-}
+      return send(403, 'text/plain', 'Unrecognized host.');
+    }
     if (!req.url.startsWith('/') || req.url.startsWith('//')) return send(400,'text/plain','Invalid request target.');
     url = new URL(req.url,local);
     if (url.origin !== local) return send(400,'text/plain','Invalid request target.');
     route = url.pathname;
-    if (hosted && route === '/healthz' && req.method === 'GET') {
-      return send(200, 'application/json', JSON.stringify({ status: 'ok', environment: 'hosted-preview', paymentsEnabled: false }));
-    }
-    if (hosted && !hosted.acceptsAuthorization(req.headers.authorization)) {
-      res.setHeader('WWW-Authenticate', 'Basic realm="ThunderDraw private preview", charset="UTF-8"');
-      return send(401, 'text/plain; charset=utf-8', 'Use the private preview credentials.');
-    }
-    if (hosted && req.headers.host !== url.host && ['GET', 'HEAD'].includes(req.method)) {
-      return redirectTo(res, url.href);
-    }
     // Block internal files and runtime data paths.
     let decodedPath;
     try { decodedPath = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); } catch { return send(400,'text/plain','Invalid path.'); }
     if (/(?:^|\/)(?:\.td-accounts|\.git|\.env|browser|recovered|node_modules)(?:\/|$)/i.test(decodedPath) || /(?:^|\/)(?:google-auth\.local\.json|local-upgrader\.json|local-battles\.json|package\.json|LAUNCH-READINESS\.md)(?:\/|$)/i.test(decodedPath) || /\.(?:cjs|pem|key|sqlite|db|log|zip)(?:\/|$)/i.test(decodedPath)) return send(404,'text/plain','Page not found.');
     if (route === '/_local/staging.css' && req.method === 'GET') return send(200, 'text/css; charset=utf-8', fs.readFileSync(path.join(__dirname, 'product', 'staging.css')));
     if (route === '/healthz' && req.method === 'GET') return send(200, 'application/json', JSON.stringify({status:'ok', environment:'staging', paymentsEnabled:false}));
-    if (/^\/auth\/(?:deposit|withdraw(?:-cash|-affiliate)?)\/?$/i.test(route)) return send(403, 'application/json', JSON.stringify({message:'Real-money payments and transfers are unavailable.'}));
     if (/^\/(?:en\/)?auth\/google(?:\/|$)/i.test(route)) {
       if (!googleAuth.configured || req.method !== 'GET') {
         return send(403, 'text/plain', 'Google sign-in is unavailable for this request.');
@@ -1185,7 +1172,6 @@ const server = http.createServer(async (req,res) => {
       }
       if (!isAdmin(googleAuth.session(req), profiles.list)) return send(404, 'text/plain; charset=utf-8', 'Page not found.');
       const operation = fields.get('operation');
-      if (['approve','reject','mark-sent','reject-withdrawal','save-deposit-address','creator-cashout-pay','creator-cashout-reject'].includes(operation)) return send(403, 'application/json', JSON.stringify({message:'Cashier actions are unavailable.'}));
       if (operation === 'save-deposit-address') {
         const result = updateLocalWallet(depositSettingsFile, state => saveDepositAddress(state, fields, requester.id, Date.now()));
         const params = new URLSearchParams({ tab: 'deposit-addresses' });
@@ -1502,7 +1488,7 @@ const server = http.createServer(async (req,res) => {
         ...(!referrals ? { campaign: campaign ? { status: campaign.status === 'active' && campaign.endsAt <= now ? 'ended' : campaign.status,
           startsAt: campaign.startsAt, endsAt: campaign.endsAt, prizePoolCents: campaign.pool } : null } : {}) });
     }
-    if (route === '/en/streamer' || route === '/api/streamer/action') {
+        if (route === '/en/streamer' || route === '/api/streamer/action') {
       if (!account) return route === '/en/streamer' ? redirectTo(res, '/en/account')
         : send(401, 'application/json', '{"message":"Sign in first."}');
       const wallet = readLocalWallet(walletPath);
@@ -1526,7 +1512,6 @@ const server = http.createServer(async (req,res) => {
         return send(error.status, 'text/plain', error.message);
       }
       const action = fields.get('action');
-      if (['withdraw-balance','cashout'].includes(action)) return send(403, 'application/json', JSON.stringify({message:'Real-money cashouts are unavailable.'}));
       const tools = ['key', 'revoke', 'propose'].includes(action);
       const params = new URLSearchParams(tools ? { tab: 'tools' } : {});
       const wantsJSON = req.headers.accept === 'application/json';
@@ -2531,8 +2516,8 @@ const server = http.createServer(async (req,res) => {
   }
 });
 
-const host = hosted ? '0.0.0.0' : '127.0.0.1';
-const preferredPort = hosted?.port ?? (Number(process.env.THUNDERDRAW_PORT) || 0);
+const host = '0.0.0.0';
+const preferredPort = Number(process.env.PORT) || 3000;
 let triedFallback = false;
 
 server.on('listening', () => {
@@ -2555,16 +2540,15 @@ server.on('listening', () => {
   } else if (resetRequested) {
     console.log('The activity reset has already been applied.');
   }
-  local = hosted?.origin || 'http://' + host + ':' + server.address().port;
+  local = 'http://' + host + ':' + server.address().port;
   const start = local + '/en';
-  if (hosted) console.log('ThunderDraw preview listening on port ' + server.address().port);
+  console.log('Server running on port ' + server.address().port);
   console.log(start);
   if (googleAuth.configured) console.log('Google OAuth redirect URI: ' + googleAuth.callback(local));
-  if (!hosted && process.platform === 'win32') execFile('explorer.exe', [start]);
 });
 
 server.on('error', error => {
-  if (hosted && error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
+  if (error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
     triedFallback = true;
     console.log('Port ' + preferredPort + ' is in use. Trying a free port.');
     server.listen(0, '0.0.0.0');
@@ -2579,7 +2563,4 @@ server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxHeadersCount = 100;
 
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on port ${PORT}`);
-});
+server.listen(preferredPort, host);
