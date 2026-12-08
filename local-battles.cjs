@@ -99,7 +99,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     };
     const settled = settle ? settle(entryCost(room), roll) : roll();
     if (settled.error) return settled;
-    return save({ ...room, bots, playerId, packPrices: settled.packPrices, result: settled.result, funding: settled.funding,
+    return save({ ...room, bots, playerId, settledAt: settled.settledAt ?? Date.now(), packPrices: settled.packPrices, result: settled.result, funding: settled.funding,
       commissionPaid: settled.commissionPaid, borrowing: settled.borrowing });
   }
   function callBot(room, seat, settle, clientSeed, divisorForSeat) {

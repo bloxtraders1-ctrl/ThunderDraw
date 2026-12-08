@@ -146,6 +146,20 @@ function initializeClock(file) {
 }
 const raceEpoch = initializeClock(raceClockFile);
 const monthlyRaceEpoch = initializeClock(path.join(accountsDirectory, 'monthly-race-start.json'));
+const launchHistoryFile = path.join(accountsDirectory, 'launch-history-start.json');
+const launchHistoryStart = process.env.THUNDERDRAW_RESET_LAUNCH_HISTORY === '1' || fs.existsSync(launchHistoryFile)
+  ? initializeClock(launchHistoryFile) : 0;
+const showHistoryDate = date => !launchHistoryStart || (Number.isFinite(date) && date >= launchHistoryStart);
+
+function visibleGameHistory(state, hideLastRound = false) {
+  if (!launchHistoryStart) return state;
+  const history = state.history.filter(round => showHistoryDate(round.date));
+  if (hideLastRound && state.round && state.round.status !== 'active' && !history.some(round => round.id === state.round.id)) {
+    return { ...state, history, round: null, fairness: null };
+  }
+  return { ...state, history };
+}
+
 const resetRequested = process.env.THUNDERDRAW_RESET_ACTIVITY === '1';
 const activityResetFile = path.join(accountsDirectory, 'activity-reset.json');
 let activityReset;
@@ -214,7 +228,7 @@ function readLocalWallet(walletPath) {
 
 function cashRoundState(accountId) {
   const balanceCents = cashLedger.balance(accountId).available;
-  const results = cashLedger.gameHistory(accountId, 'limbo');
+  const results = cashLedger.gameHistory(accountId, 'limbo').filter(result => showHistoryDate(result.date));
   const history = results.map(result => ({ ...result.round, date: result.date }));
   return { balanceCents, cashBalanceCents: balanceCents, round: history[0] ?? null, history, fairness: results[0]?.fairness ?? null };
 }
@@ -240,8 +254,9 @@ function cashAction(account, wallet, game, id, settings) {
 }
 
 function profileWallet(wallet, account) {
-  if (!hostedDemoOnly) return wallet;
-  return { ...wallet, balanceCents: cashLedger?.balance(account.id).available ?? 0,
+  const view = launchHistoryStart ? { ...wallet, launchHistoryStart } : wallet;
+  if (!hostedDemoOnly) return view;
+  return { ...view, balanceCents: cashLedger?.balance(account.id).available ?? 0,
     cashWalletUnavailable: !cashLedger };
 }
 
@@ -334,7 +349,7 @@ const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) 
     wallet.lastRainTip = tip.id;
     addAccountActivity(wallet, 'Tip to Chat Rain', -tip.cents);
     return { saved: true };
-  }), profiles.list, Date.now(), chatPlayers.present);
+  }), profiles.list, Date.now(), chatPlayers.present, showHistoryDate);
 
 setInterval(() => {
   if (hostedDemoOnly) return;
@@ -703,7 +718,8 @@ const {formats,modes,speeds,jackpotRoundChances} = require('./battle-engine.cjs'
 const brand = fs.readFileSync(path.join(__dirname,'product/logo.webp'));
 const originalPrices = new Map(packData.map(pack => [pack.id, Math.round(Number(pack.openingPriceBean) * 100)]));
 const localBattles = require('./local-battles.cjs')(catalog, originalPrices, path.join(dataDirectory, 'local-battles.json'));
-const visibleBattles = () => localBattles.list().filter(room => !activityReset?.hiddenRooms.has(room.id));
+const visibleBattle = room => !activityReset?.hiddenRooms.has(room.id) && showHistoryDate(room.settledAt ?? room.createdAt);
+const visibleBattles = () => localBattles.list().filter(visibleBattle);
 const publicBattle = room => !room.cancelled && (room.audience ?? 'public') === 'public';
 const utcBattleDay = now => Math.floor(now / 86_400_000);
 const battleOpenError = (message, status = 409) => ({ error: message, status });
@@ -714,6 +730,8 @@ function sponsorPolicy(account, wallet) {
 }
 
 function canViewBattle(room, account) {
+  if (room?.result && !showHistoryDate(room.settledAt ?? room.createdAt) &&
+      (!account || (room.ownerId !== account.id && room.playerId !== account.id))) return false;
   return room && (room.audience !== 'referrals' || (account &&
     (room.ownerId === account.id || profiles.get(account.id)?.referredBy === room.ownerId)));
 }
@@ -1242,7 +1260,7 @@ const server = http.createServer(async (req,res) => {
           '<link rel="stylesheet" href="/_local/fairness.css"><script defer src="/_local/fairness.js"></script>');
       }
       if (req.url.split('?')[0] === '/en/case-battles') {
-        const battleModes = Object.fromEntries(localBattles.list().filter(publicBattle).map(({ id, config, result, sponsorship }) => [id, {
+        const battleModes = Object.fromEntries(visibleBattles().filter(publicBattle).map(({ id, config, result, sponsorship }) => [id, {
           mode: config.mode,
           inverted: config.inverted,
           lastChance: config.lastChance && config.mode !== 'Terminal',
@@ -1566,7 +1584,7 @@ const server = http.createServer(async (req,res) => {
         if (fields.get('action') === 'share-win') {
           const room = localBattles.find(fields.get('roomId'));
           const player = room?.sponsorship ? room.playerId : room?.ownerId;
-          if (!room || player !== account.id || (hostedDemoOnly && !room.cashPlay) || !publicBattle(room) || !room.result?.winningTeams.some(team => room.result.teams[team].includes(0))) {
+          if (!room || !visibleBattle(room) || player !== account.id || (hostedDemoOnly && !room.cashPlay) || !publicBattle(room) || !room.result?.winningTeams.some(team => room.result.teams[team].includes(0))) {
             return reply(403, { message: 'Choose a battle you won.' });
           }
           setup = localBattles.quote(room.config, room.borrow ?? 0);
@@ -1639,20 +1657,20 @@ const server = http.createServer(async (req,res) => {
         const claims = url.searchParams.get('reward') === 'welcome' ? [welcomeClaim]
           : url.searchParams.has('reward') ? [wallet.dailyPackClaims?.[url.searchParams.get('reward')]]
             : [welcomeClaim, ...Object.values(wallet.dailyPackClaims || {})];
-        const receipt = claims.filter(claim => claim?.fairness && (!id || String(claim.packId) === id))
+        const receipt = claims.filter(claim => claim?.fairness && showHistoryDate(claim.date) && (!id || String(claim.packId) === id))
           .sort((a, b) => b.date - a.date)[0];
         return json(receipt ? { fairness: receipt.fairness, items: receipt.items } : {});
       }
       if (game === 'packs') {
         if (hostedDemoOnly && cashLedger) {
-          const result = cashLedger.gameHistory(account.id, 'packs').find(item => !id || String(item.packId) === id);
+          const result = cashLedger.gameHistory(account.id, 'packs').find(item => showHistoryDate(item.date) && (!id || String(item.packId) === id));
           return json(result ?? {});
         }
         if (!id) {
           const last = wallet.streamer?.session?.lastDrop;
-          return json(last?.fairness ? last : {});
+          return json(last?.fairness && showHistoryDate(last.date) ? last : {});
         }
-        const receipt = Object.values(wallet.packOpenRequests || {}).findLast(entry => String(entry.packId) === id && entry.item?.fairness);
+        const receipt = Object.values(wallet.packOpenRequests || {}).findLast(entry => String(entry.packId) === id && entry.item?.fairness && showHistoryDate(entry.item.date));
         return json(receipt ? receipt.item : {});
       }
       return json({});
@@ -2102,7 +2120,7 @@ const server = http.createServer(async (req,res) => {
             walletPages.walletPage(wallet, message, false, activeDepositAddresses(depositSettings()), tab)));
         }
         const affiliate = route === '/en/affiliate' ? affiliateStats(account, wallet) : null;
-        const completedBattles = visibleBattles().filter(room => room.ownerId === account.id && room.result);
+        const completedBattles = visibleBattles().filter(room => (room.playerId ?? room.ownerId) === account.id && room.result);
         const title = accountPages.profileTitle(route);
         return send(200, 'text/html; charset=utf-8', documentPage(title,
           accountPages.profilePage(account, profileWallet(wallet, account), affiliate, local, route, status, completedBattles, url.searchParams)));
@@ -2320,9 +2338,11 @@ const server = http.createServer(async (req,res) => {
           fairness: fairness.publicProof(game?.fairness, game?.round?.status !== 'active') };
       };
       if (req.method === 'GET') {
-        if (!cash) return json(response(demo ? readDemo() : readLocalWallet(walletPath)));
-        return json(houseGame === 'limbo' ? cashRoundState(account.id) :
-          cashGames.houseView(cashLedger.gameState(account.id, houseGame), houseGame, cashWalletFields(account.id).balanceCents));
+        if (demo) return json(response(readDemo()));
+        const state = !cash ? response(readLocalWallet(walletPath))
+          : houseGame === 'limbo' ? cashRoundState(account.id)
+            : cashGames.houseView(cashLedger.gameState(account.id, houseGame), houseGame, cashWalletFields(account.id).balanceCents);
+        return json(visibleGameHistory(state, true));
       }
       if (req.method !== 'POST') return reject(405, 'Method not allowed.');
       if (req.headers.origin !== local) return reject(403, 'Open the game on ThunderDraw first.');
@@ -2343,7 +2363,7 @@ const server = http.createServer(async (req,res) => {
         try {
           if (houseGame !== 'limbo') {
             const result = cashGames.playHouse(cashLedger, options, play, cashRng, restriction);
-            return json({ ...result, cashBalanceCents: result.balanceCents });
+            return json(visibleGameHistory({ ...result, cashBalanceCents: result.balanceCents }));
           }
           if (restriction) return reject(restriction.status, restriction.error);
           const result = cashLedger.playInstant({
@@ -2374,7 +2394,7 @@ const server = http.createServer(async (req,res) => {
       };
       if (!demo) {
         const result = updateLocalWallet(walletPath, update);
-        return result.error ? reject(result.status || 409, result.error) : json(result);
+        return result.error ? reject(result.status || 409, result.error) : json(visibleGameHistory(result));
       }
       const demoWallet = structuredClone(readDemo());
       const result = update(demoWallet);
@@ -2417,10 +2437,10 @@ const server = http.createServer(async (req,res) => {
         if (!houseGames.validId.test(session)) return send(400, 'application/json', JSON.stringify({ message: 'Choose a valid demo session.' }));
         return json(coinflip.state(demoCoinflips.get(demoSessionKey(account, session)) ?? newDemoWallet()));
       }
-      if (hostedDemoOnly) return json(cashGames.coinView(
-        account && cashLedger ? cashLedger.gameState(account.id, 'coinflip') : {}, cashWalletFields(account?.id).balanceCents));
+      if (hostedDemoOnly) return json(visibleGameHistory(cashGames.coinView(
+        account && cashLedger ? cashLedger.gameState(account.id, 'coinflip') : {}, cashWalletFields(account?.id).balanceCents)));
       const wallet = readLocalWallet(walletPath);
-      return json({ ...coinflip.state(wallet), ...playWallet(wallet), demoStartingBalanceCents: houseGames.demoBalance });
+      return json(visibleGameHistory({ ...coinflip.state(wallet), ...playWallet(wallet), demoStartingBalanceCents: houseGames.demoBalance }));
     }
     if (route === '/_local/pack-textures.json') {
       return send(200, 'application/json', fs.readFileSync(path.join(__dirname, 'product/pack-textures.json')));
@@ -2767,7 +2787,7 @@ const server = http.createServer(async (req,res) => {
         try {
           const result = cashGames.playCoin(cashLedger, cashAction(account, wallet, 'coinflip', id, play),
             play, cashRng, accountHold(wallet));
-          return json({ ...result, cashBalanceCents: result.balanceCents });
+          return json(visibleGameHistory({ ...result, cashBalanceCents: result.balanceCents }));
         } catch (error) {
           if (error instanceof cashLedgerModule.CashLedgerError) return conflict({ error: error.message });
           throw error;
@@ -2818,7 +2838,7 @@ const server = http.createServer(async (req,res) => {
         }
         return { ...result, ...playWallet(wallet) };
       });
-      return result.error ? conflict(result) : json(result);
+      return result.error ? conflict(result) : json(visibleGameHistory(result));
     }
     if (rollUpgrade) {
       const fields = new URLSearchParams(body);
@@ -2933,10 +2953,10 @@ const server = http.createServer(async (req,res) => {
     const home = remote.origin === original && remote.pathname === '/en';
     const entry = records[[req.method,home ? original + '/en' : remote.href,variant,digest].join(' ')];
     if(variant==='rsc' && !entry && req.headers['next-router-prefetch'])return send(204,'text/plain','');
-    if(remote.pathname==='/api/fight/list' && remote.host===apiHost && (activityReset || Number(remote.searchParams.get('page')||1)===1)){
+    if(remote.pathname==='/api/fight/list' && remote.host===apiHost && (launchHistoryStart || activityReset || Number(remote.searchParams.get('page')||1)===1)){
       const firstPage = Number(remote.searchParams.get('page') || 1) === 1;
       const list=JSON.parse(read(listEntry));
-      if (activityReset) list.data.data = [];
+      if (launchHistoryStart || activityReset) list.data.data = [];
       const localRows=(firstPage ? visibleBattles().filter(publicBattle) : []).map(room=>{
         const {id,config,result,createdAt,bots=[]}=room;
         const picked=config.ids.map(id=>displayById.get(String(id)));
@@ -2955,9 +2975,20 @@ const server = http.createServer(async (req,res) => {
       for(const row of list.data.data){
         row.boxs_cover=Object.fromEntries(Object.entries(row.boxs_cover).map(([id,cover])=>[id,displayById.get(id)?.cover ?? cover]));
       }
-      list.data.data.unshift(...localRows);return json(list);
+      list.data.data.unshift(...localRows);
+      if (launchHistoryStart) {
+        const count = localRows.length;
+        Object.assign(list.data, { current_page: firstPage ? 1 : Number(remote.searchParams.get('page')), last_page: 1,
+          from: count ? 1 : null, to: count || null, total: visibleBattles().filter(publicBattle).length,
+          next_page_url: null, prev_page_url: null, links: [], t1: 0, t2: 0 });
+        list.data.last_page_url = list.data.first_page_url;
+      }
+      return json(list);
     }
     if (variant==='rsc' && !entry && req.method==='GET') return send(204,'text/plain','');
+    if (launchHistoryStart && remote.host === apiHost && ['/api/box/record2', '/api/fight/bestRecord'].includes(remote.pathname)) {
+      return json({ code: 100000, message: '', data: [] });
+    }
     if (entry) {
       let data = read(entry);
       if (remote.host === apiHost && remote.pathname === '/api/box/detail') {

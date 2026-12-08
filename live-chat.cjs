@@ -58,7 +58,7 @@ const usernameKey = name => name.normalize('NFKC').toLowerCase();
 const displayName = account => account.privateProfile ? 'Private player' : account.name;
 const authorFor = account => ({ author: displayName(account), authorRef: profileKey(account.id) });
 
-function createLiveChat(directory, creditRain, access, debitTip, listAccounts, startedAt = Date.now(), present = messages => messages) {
+function createLiveChat(directory, creditRain, access, debitTip, listAccounts, startedAt = Date.now(), present = messages => messages, showHistoryDate = () => true) {
   const file = path.join(directory, 'live-chat.json');
   const listeners = new Set();
   let nextRainAt = Math.floor(startedAt / rainInterval) * rainInterval + rainInterval;
@@ -170,7 +170,8 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     res.write('retry: 2000\n\n');
     const listener = { res, authorize, accountId };
     listeners.add(listener);
-    send(res, 'room', { messages: present(room.messages), moderator, eligibility, muted: Boolean(room.mutes?.[accountId]) });
+    const messages = room.messages.filter(message => !message.battle || showHistoryDate(message.timestamp));
+    send(res, 'room', { messages: present(messages), moderator, eligibility, muted: Boolean(room.mutes?.[accountId]) });
     broadcast('presence', presence());
     send(res, 'entry', { dropAt: nextRainAt, joined: Boolean(entryFor(room, accountId)) });
     const heartbeat = setInterval(() => {
@@ -254,7 +255,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
       packs: [...previews.values()], win: config.win
     } };
     (room.suggestedAt ??= {})[account.id] = now;
-    (room.suggestions ??= {})[id] = { callerId: account.id, suggestion, runs: {} };
+    (room.suggestions ??= {})[id] = { createdAt: now, callerId: account.id, suggestion, runs: {} };
     room.messages = [...room.messages.slice(1 - historyLimit), message];
     save(room);
     broadcast('message', message);
@@ -262,8 +263,9 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
   }
 
   function review(id) {
-    const offer = read().suggestions?.[id];
-    if (!offer) return undefined;
+    const room = read();
+    const offer = room.suggestions?.[id];
+    if (!offer || !showHistoryDate(offer.createdAt ?? room.messages.find(message => message.id === id)?.timestamp)) return undefined;
     return present([{ battle: { ...offer.suggestion, callerRef: profileKey(offer.callerId) } }])[0].battle;
   }
 

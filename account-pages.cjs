@@ -236,10 +236,12 @@ function paymentsPage(wallet, query) {
   </section>`;
 }
 
+const visibleHistoryDate = (wallet, date) => !wallet.launchHistoryStart || (Number.isFinite(date) && date >= wallet.launchHistoryStart);
+
 function activityPage(wallet) {
   const entries = [
     
-    ...(wallet.coinflip?.history || []).map(round => ({ name: round.status === 'paid' ? 'Coinflip payout' : 'Coinflip ended',
+    ...(wallet.coinflip?.history || []).filter(round => visibleHistoryDate(wallet, round.date)).map(round => ({ name: round.status === 'paid' ? 'Coinflip payout' : 'Coinflip ended',
       value: round.status === 'paid' ? credits(round.payoutCents) + ' play credits' : credits(round.stakeCents) + ' stake', date: round.date })),
     ...(wallet.adminAudit || []).filter(event => event.action === 'Balance adjusted').map(event => ({
       name: 'Balance adjusted', value: (event.cents > 0 ? '+' : '') + credits(event.cents) + ' USD', date: event.date
@@ -247,8 +249,12 @@ function activityPage(wallet) {
     ...Object.values(wallet.raceAwards || {}).map(award => ({
       name: 'Weekly race prize', value: '+' + credits(award.cents) + ' USD', date: award.date
     })),
-    ...(wallet.accountActivity || []).filter(entry => !wallet.activityResetAt || entry.date >= wallet.activityResetAt
-      || !['Battle entry', 'Battle cash payout', 'Battle payout'].includes(entry.name))
+    ...(wallet.accountActivity || []).filter(entry => {
+      const play = /^(?:Battle |Funded battle |Pack |Reward pack |Upgrade )/.test(entry.name);
+      if (play && !visibleHistoryDate(wallet, entry.date)) return false;
+      return !wallet.activityResetAt || entry.date >= wallet.activityResetAt
+        || !['Battle entry', 'Battle cash payout', 'Battle payout'].includes(entry.name);
+    })
       .map(entry => ({ name: entry.name, value: credits(entry.cents) + ' play credits', date: entry.date }))
   ].filter(entry => Number.isFinite(entry.date) && Math.abs(entry.date) <= 8.64e15)
     .sort((a, b) => b.date - a.date).slice(0, 20);
@@ -268,8 +274,8 @@ function recordsPage(route, wallet, rooms, collected) {
       .filter(receipt => receipt.action === 'sell').map(receipt => ['Item sale', receipt.items.length + ' items', '$' + credits(receipt.cents), receipt.date])],
     '/en/account/unboxing': ['Unboxing history', 'Cash payouts from packs and free rewards.', collected
       .filter(item => item.pack !== 'Item Upgrader').map(item => [item.name, item.pack || 'Pack', '$' + credits(item.cents), item.date])],
-    '/en/account/battles': ['Battle history', 'Recent completed rooms. Older settlements stay in your activity log.', rooms
-      .map(room => [room.config.mode, room.config.format, '$' + credits(room.result.payouts[0] || 0) + ' returned', room.createdAt,
+    '/en/account/battles': ['Battle history', 'Recent completed rooms.', rooms
+      .map(room => [room.config.mode, room.config.format, '$' + credits(room.result.payouts[0] || 0) + ' returned', room.settledAt ?? room.createdAt,
         '/en/case-battles/' + encodeURIComponent(room.id)])],
     '/en/account/originals': ['Originals history', 'Your latest settled rounds for each game.', [
       ...(wallet.coinflip?.history || []).map(item => round(item, 'Coinflip')),
@@ -277,7 +283,7 @@ function recordsPage(route, wallet, rooms, collected) {
     ]]
   };
   const [title, details, rows] = pages[route];
-  const savedRows = rows.filter(row => Number.isFinite(row[3])).sort((a, b) => b[3] - a[3]).slice(0, 50);
+  const savedRows = rows.filter(row => Number.isFinite(row[3]) && (route === '/en/account/exchange' || visibleHistoryDate(wallet, row[3]))).sort((a, b) => b[3] - a[3]).slice(0, 50);
   return `<section class="td-profile-card"><h2>${title}</h2><p>${details}</p>
     ${savedRows.length ? `<div class="td-table-region"><table><thead><tr>
       <th scope="col">Record</th><th scope="col">Details</th><th scope="col">Value</th><th scope="col">Date</th></tr></thead><tbody>
@@ -346,11 +352,13 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
   const restriction = accountHold(wallet);
   const limits = Object.entries(accountPolicy(wallet).limits);
   const collected = [...new Map([...(wallet.packHistory || []), ...(wallet.cartTransactions || [])
-    .flatMap(receipt => receipt.items || [])].map(item => [item.id, item])).values()];
+    .flatMap(receipt => receipt.items || [])].map(item => [item.id, item])).values()]
+    .filter(item => visibleHistoryDate(wallet, item.date));
   const withdrawals = (wallet.cartTransactions || []).filter(entry => entry.status === 'sent')
     .reduce((total, entry) => total + entry.cents, 0);
   const completedSettlements = Object.values(wallet.battleSettlements || {})
-    .filter(settlement => !wallet.activityResetAt || settlement.settledAt >= wallet.activityResetAt);
+    .filter(settlement => visibleHistoryDate(wallet, settlement.settledAt) &&
+      (!wallet.activityResetAt || settlement.settledAt >= wallet.activityResetAt));
   const settledBattles = Math.max(completedSettlements.length, recentBattles.length);
   const upgrades = collected.filter(prize => prize.pack === 'Item Upgrader').length;
   const accountStats = route === '/en/account' ? `<section class="td-account-stats">
@@ -360,7 +368,9 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
       ['Total deposits', '$' + credits(totalDeposits(wallet))], ['Withdrawals sent', '$' + credits(withdrawals)],
       ['Total qualifying wager', formatWager(wagered, true)], ['Wallet balance', wallet.cashWalletUnavailable ? 'Unavailable' : '$<span data-wallet-balance>' + credits(wallet.balanceCents) + '</span>'],
       ['Referral credits claimed', '$' + credits(wallet.affiliateClaimedCents || 0)],
-      ['Saved Originals rounds', (wallet.coinflip?.history || []).length + Object.values(wallet.houseGames || {}).reduce((total, game) => total + (game.history?.length || 0), 0)]
+      ['Saved Originals rounds', [...(wallet.coinflip?.history || []),
+        ...Object.values(wallet.houseGames || {}).flatMap(game => game.history || [])]
+        .filter(round => visibleHistoryDate(wallet, round.date)).length]
     ], true)}</section>` : '';
   const view = route === '/en/affiliate' ? affiliatePage(account, wallet, affiliate, local)
     : route === '/en/account/activity' ? activityPage(wallet)

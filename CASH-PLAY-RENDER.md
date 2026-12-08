@@ -43,3 +43,9 @@ Add `thunderdraw.bet` to the existing Render service under **Settings → Custom
 Verify the domain in Render and wait for its TLS certificate. If Google sign-in is configured, add `https://thunderdraw.bet/auth/google/callback` as an authorized redirect URI on the existing Google OAuth web client. Then set `THUNDERDRAW_PUBLIC_ORIGIN=https://thunderdraw.bet` on the existing Render service. Keep its persistent disk in place. Check `https://thunderdraw.bet/healthz`, the homepage, and the sign-in flow after the deploy.
 
 Cash tips are available in **Wallet → Tipping**. A received tip adds 5× its amount in qualifying wagering, the same multiplier as promo rewards. The sender must have cleared their outstanding wagering requirements. Standard deposits keep the $5 minimum.
+
+## Clear pre-launch player histories
+
+In Render Environment, set `THUNDERDRAW_RESET_LAUNCH_HISTORY=1` when you deploy the launch build. The first startup records a cutoff on the persistent data disk. The lobby, pack opening proof feed, and player history views then show activity from the cutoff onward. The same cutoff is reused on every restart. You can remove the variable after the first successful deploy.
+
+The cutoff leaves payment history, cash balances, unsettled games, wagering progress, and stored settlement records intact. Account owners can still open their earlier completed battle links directly.

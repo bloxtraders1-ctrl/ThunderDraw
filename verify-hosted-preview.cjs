@@ -509,7 +509,7 @@ async function run() {
   await stop();
   const { openCashLedger, gameReserveAccount } = require('./cash-ledger.cjs');
   const reserveTotp = { secret: newSecret() };
-  const [operatorRecovery] = recoveryCodes(reserveTotp);
+  const [operatorRecovery, launchRecovery, restartRecovery] = recoveryCodes(reserveTotp);
   fs.writeFileSync(path.join(accountsPath, reserveId + '.json'), JSON.stringify({ profileSecurity: { totp: reserveTotp } }));
   const restored = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
   try {
@@ -665,8 +665,9 @@ async function run() {
   assert.equal(fought.cashBalanceCents, battleBefore - fought.borrowing.stake + fought.borrowing.payout);
   assert.equal((await checked(cashRoom, { headers: cashHeaders, body: {} })).cashBalanceCents, fought.cashBalanceCents);
 
+  const newPlayerPassword = randomUUID();
   const newPlayer = await send('/auth/signup', { headers: { cookie: '' }, body: {
-    name: 'New cash player', email: 'new-cash@example.invalid', password: randomUUID(), acceptTerms: '1', termsVersion,
+    name: 'New cash player', email: 'new-cash@example.invalid', password: newPlayerPassword, acceptTerms: '1', termsVersion,
   } });
   assert.equal(newPlayer.status, 200, newPlayer.text);
   const newHeaders = { cookie: newPlayer.headers['set-cookie'][0].split(';')[0] };
@@ -811,6 +812,58 @@ async function run() {
     assert.equal([creator.id, reserveId, newId, gameReserveAccount]
       .reduce((sum, id) => sum + played.balance(id).available, 0), 100011500);
   } finally { played.close(); }
+  // Take the launch snapshot after real ledger activity exists in this disposable fixture.
+  env.THUNDERDRAW_RESET_LAUNCH_HISTORY = '1';
+  await start(customOrigin);
+  const signInFixture = async (email, password, recovery) => {
+    let response = await send('/auth/signin', { headers: { cookie: '' }, body: { email, password } });
+    assert.equal(response.status, 200, response.text);
+    if (recovery) {
+      const factor = response.headers['set-cookie'].find(line => line.startsWith('__Host-td_factor=')).split(';')[0];
+      response = await send('/auth/factor', { headers: { cookie: factor }, body: { code: recovery } });
+      assert.equal(response.status, 303, response.text);
+    }
+    return response.headers['set-cookie'].find(line => line.startsWith('__Host-td_session=')).split(';')[0];
+  };
+  cashHeaders.cookie = await signInFixture('recipient@example.invalid', recipientPassword);
+  newHeaders.cookie = await signInFixture('new-cash@example.invalid', newPlayerPassword);
+  operatorHeaders.cookie = await signInFixture(reserveEmail, reservePassword, launchRecovery);
+  const lobbyRoute = '/_saved/apiv1.sharkdraw.com/api/fight/list';
+  const lobby = await checked(lobbyRoute + '?page=1', { headers: { cookie: '' } });
+  assert.deepEqual(lobby.data.data, []);
+  assert.equal(lobby.data.total, 0);
+  for (const endpoint of ['/api/box/record2', '/api/fight/bestRecord']) {
+    assert.deepEqual((await checked('/_saved/apiv1.sharkdraw.com' + endpoint, { headers: { cookie: '' } })).data, []);
+  }
+  assert.equal((await send(cashRoom, { headers: { cookie: '' } })).status, 404);
+  assert.equal((await checked(cashRoom, { headers: cashHeaders })).result.fairness.precommitted, true);
+  assert.equal((await send('/api/live-chat/battle/' + suggested.id, { headers: cashHeaders })).status, 404);
+  const clearedProfile = await send('/en/account/battles', { headers: cashHeaders });
+  assert.match(clearedProfile.text, /No records here yet/);
+  assert.deepEqual(await checked('/api/fairness/latest?game=packs&id=3', { headers: operatorHeaders }), {});
+  assert.deepEqual(await checked('/api/fairness/latest?game=rewards&reward=welcome', { headers: newHeaders }), {});
+  for (const game of ['limbo', 'coinflip', 'blackjack', 'mines', 'keno', 'towers']) {
+    const view = await checked('/api/' + game, { headers: cashHeaders });
+    assert.deepEqual(view.history, [], game);
+    assert.ok(!view.round, game + ' should not show the previous settled round');
+  }
+  assert.equal(await cashBalance(), suggestionResult.balanceCents);
+  assert.equal((await checked('/api/account/wallet', { headers: newHeaders })).bonusRemaining, afterWelcome.bonusRemaining);
+  assert.match((await send('/en/wallet?tab=history', { headers: cashHeaders })).text, /Tip sent/);
+
+  const newLaunchRoll = { action: 'roll', stake: 100, target: 200, id: randomUUID() };
+  await checked('/api/limbo', { headers: await committed('limbo', operatorHeaders), body: newLaunchRoll });
+  const newLaunchBattle = await checked('/_saved/apiv1.sharkdraw.com/api/fight/save', { headers: operatorHeaders,
+    body: { 'boxs[0]': 3, num: 2, person_team: 0, mode: 0, fast: 0, type: 0, finally: 0 } });
+  await stop();
+  delete env.THUNDERDRAW_RESET_LAUNCH_HISTORY;
+  await start(customOrigin);
+  operatorHeaders.cookie = await signInFixture(reserveEmail, reservePassword, restartRecovery);
+  const current = await checked('/api/limbo', { headers: operatorHeaders });
+  assert.deepEqual(current.history.map(row => row.id), [newLaunchRoll.id]);
+  const currentLobby = await checked(lobbyRoute + '?page=1', { headers: { cookie: '' } });
+  assert.deepEqual(currentLobby.data.data.map(room => room.uuid), [newLaunchBattle.data.uuid]);
+  console.log('PASS launch history: old views cleared, new play survives restart, underlying ledger and receipts retained.');
   console.log('PASS hosted cash play: all Originals, Item Upgrader, packs, Case Battles, isolated demos, conserved cash, and cashier-funded deposit bonuses.');
   console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, cash-only Wallet, isolated game demos, restart persistence, administrator MFA and authorization, and live chat.');
 }
