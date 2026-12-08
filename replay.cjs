@@ -1289,16 +1289,22 @@ const server = http.createServer(async (req,res) => {
         return reply(200, { suggestion: { ...suggestion, lineup } });
       }
       if (route.endsWith('/events') && req.method === 'GET') {
-        if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reply(403, { message: 'Open chat on ThunderDraw.' });
+        if (req.headers.host !== new URL(local).host || (req.headers.origin && req.headers.origin !== local) || req.headers['sec-fetch-site'] === 'cross-site') return reply(403, { message: 'Open chat on ThunderDraw.' });
         return liveChat.connect(res, () => googleAuth.session(req), account, isAdmin(account, profiles.list));
       }
       if (route !== '/api/live-chat' || req.method !== 'POST') return reply(405, { message: 'Method not allowed.' });
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reply(403, { message: 'Open chat on ThunderDraw.' });
+      if (req.headers.host !== new URL(local).host || req.headers.origin !== local) return reply(403, { message: 'Open chat on ThunderDraw.' });
       let fields;
       try { fields = await credentialFields(req, 32768); }
       catch (error) {
         if (!(error instanceof AccountError)) throw error;
         return reply(error.status, { message: error.message });
+      }
+      // Re-enable authenticated conversation and moderation, not financial chat actions.
+      const chatAction = fields.get('action') || '';
+      if (!['', 'remove', 'mute', 'unmute'].includes(chatAction) ||
+          /^\/tip(?:rain)?(?:\s|$)/i.test(fields.get('message')?.trim() || '')) {
+        return reply(403, { message: 'This chat action is currently unavailable.' });
       }
       if (fields.get('action') === 'remove') {
         if (!isAdmin(account, profiles.list)) return reply(403, { message: 'Only moderators can remove messages.' });
