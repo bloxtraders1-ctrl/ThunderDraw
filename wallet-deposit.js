@@ -10,7 +10,6 @@ const currencies = {
   SOL: ['Solana'],
   LTC: ['Litecoin'],
   DOGE: ['Dogecoin'],
-  XRP: ['XRP Ledger'],
 };
 
 const envAddress = name => (process.env[name] || '').trim() || undefined;
@@ -29,14 +28,13 @@ const depositAddresses = {
   SOL: { Solana: envAddress('DEPOSIT_SOL_ADDRESS') },
   LTC: { Litecoin: envAddress('DEPOSIT_LTC_ADDRESS') },
   DOGE: { Dogecoin: envAddress('DEPOSIT_DOGE_ADDRESS') },
-  XRP: { 'XRP Ledger': envAddress('DEPOSIT_XRP_ADDRESS') },
 };
 
 const chainKeys = {
   'TRON (TRC20)': 'TRON', 'TRON': 'TRON',
   'Ethereum (ERC20)': 'Ethereum', 'Ethereum': 'Ethereum',
   'BSC (BEP20)': 'BNB Smart Chain', 'BNB Smart Chain': 'BNB Smart Chain',
-  Bitcoin: 'Bitcoin', Solana: 'Solana', Litecoin: 'Litecoin', Dogecoin: 'Dogecoin', 'XRP Ledger': 'XRP Ledger',
+  Bitcoin: 'Bitcoin', Solana: 'Solana', Litecoin: 'Litecoin', Dogecoin: 'Dogecoin',
 };
 const validPaymentNetwork = (currency, network) => Object.hasOwn(currencies, currency) && currencies[currency].includes(network);
 const totalDeposits = wallet => (wallet.deposits || []).reduce((sum, deposit) => sum + deposit.cents, 0);
