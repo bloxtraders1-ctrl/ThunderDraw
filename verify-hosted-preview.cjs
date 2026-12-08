@@ -290,7 +290,7 @@ async function run() {
   assert.ok((await send('/en/account/security')).text.includes(fixture.id));
   const persisted = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
   const factor = { secret: newSecret() };
-  const [recoveryCode] = recoveryCodes(factor);
+  const [recoveryCode, cashierRecoveryCode] = recoveryCodes(factor);
   persisted.profileSecurity = { totp: factor };
   fs.writeFileSync(fixturePath, JSON.stringify(persisted));
   assert.equal((await send(adminUrl)).status, 403, 'a password session cannot inherit MFA privileges');
@@ -312,6 +312,66 @@ async function run() {
   assert.match(stream.headers['content-type'], /^text\/event-stream/);
   assert.ok(stream.text.includes(message));
   assert.equal((await send('/auth/signin', { body: credentials, headers: { origin: 'https://outside.invalid' } })).status, 403);
+
+  await stop();
+  env.THUNDERDRAW_CASHIER_ENABLED = '1';
+  env.DEPOSIT_USDT_ERC20_ADDRESS = '0x' + '1'.repeat(40);
+  await start(customOrigin);
+  assert.deepEqual((await send('/healthz')).json(),
+    { status: 'ok', environment: 'render', paymentsEnabled: true, cashPlayEnabled: false });
+  const cashPlayer = await send('/auth/signin', { headers: { cookie: '' },
+    body: { email: 'recipient@example.invalid', password: recipientPassword } });
+  const playerCookie = cashPlayer.headers['set-cookie'].find(line => line.startsWith('__Host-td_session=')).split(';')[0];
+  const adminLogin = await send('/auth/signin', { headers: { cookie: '' }, body: credentials });
+  const adminFactor = adminLogin.headers['set-cookie'].find(line => line.startsWith('__Host-td_factor=')).split(';')[0];
+  const adminSession = await send('/auth/factor', { headers: { cookie: adminFactor }, body: { code: cashierRecoveryCode } });
+  const adminCookie = adminSession.headers['set-cookie'].find(line => line.startsWith('__Host-td_session=')).split(';')[0];
+  const playerHeaders = { cookie: playerCookie };
+  const adminHeaders = { cookie: adminCookie };
+  const cashWallet = () => send('/en/wallet', { headers: playerHeaders });
+  const depositRoute = '/auth/deposit';
+  const withdrawalRoute = '/auth/withdraw-cash';
+  const act = (operation, record, reference = '') => send('/Noope-admin/action', {
+    headers: adminHeaders, body: { operation, record, reference },
+  });
+  const withdrawal = { method: 'USDT:Ethereum (ERC20)', address: '0x' + '2'.repeat(40), balance: '2500' };
+  const form = { id: randomUUID(), currency: 'USDT', network: 'Ethereum (ERC20)',
+    receivingAddress: env.DEPOSIT_USDT_ERC20_ADDRESS, amount: '25', reference: '0x' + 'a'.repeat(64) };
+  assert.match((await cashWallet()).text, /Available \$0\.00/);
+  assert.equal((await send(withdrawalRoute, { headers: playerHeaders, body: { ...withdrawal, id: randomUUID() } })).status, 409);
+  assert.equal((await send(depositRoute, { headers: { ...playerHeaders, origin: 'https://outside.invalid' }, body: form })).status, 403);
+  assert.equal((await send(depositRoute, { headers: playerHeaders, body: form })).json().status, 'pending');
+  assert.equal((await send(depositRoute, { headers: playerHeaders, body: { ...form, id: randomUUID() } })).status, 409);
+  assert.match((await cashWallet()).text, /Available \$0\.00/);
+  const duplicateForm = { ...form, id: randomUUID() };
+  assert.equal((await send(depositRoute, { headers: adminHeaders, body: duplicateForm })).json().status, 'pending');
+  const cashierPage = await send('/Noope-admin?tab=cashier', { headers: adminHeaders });
+  assert.match(cashierPage.text, /Approve deposit/);
+  assert.match(cashierPage.text, /Another request uses this transaction ID/);
+  assert.equal((await act('cash-approve', duplicateForm.id)).status, 409, 'cashiers cannot approve their own claims');
+
+  assert.equal((await send('/Noope-admin/action', { headers: playerHeaders, body: { operation: 'cash-approve', record: form.id } })).status, 404);
+  assert.equal((await act('cash-approve', form.id)).json().status, 'approved');
+  assert.equal((await act('cash-approve', form.id)).json().status, 'approved');
+  assert.match((await cashWallet()).text, /Available \$25\.00/);
+  const firstWithdrawal = randomUUID();
+  assert.equal((await send(withdrawalRoute, { headers: playerHeaders, body: { ...withdrawal, id: firstWithdrawal } })).json().status, 'pending');
+  assert.match((await cashWallet()).text, /Available \$0\.00 · Pending withdrawals \$25\.00/);
+  assert.equal((await act('cash-reject', firstWithdrawal)).json().status, 'rejected');
+  assert.match((await cashWallet()).text, /Available \$25\.00/);
+  const secondWithdrawal = randomUUID();
+  assert.equal((await send(withdrawalRoute, { headers: playerHeaders, body: { ...withdrawal, id: secondWithdrawal } })).json().status, 'pending');
+  assert.equal((await act('cash-sent', secondWithdrawal, form.reference)).status, 409);
+  assert.equal((await act('cash-sent', secondWithdrawal, '0x' + 'b'.repeat(64))).json().status, 'sent');
+  assert.match((await cashWallet()).text, /Available \$0\.00 · Pending withdrawals \$0\.00/);
+  await stop();
+  const { openCashLedger } = require('./cash-ledger.cjs');
+  const restored = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
+  try {
+    assert.equal(restored.manualHistory(creator.id).find(row => row.id === secondWithdrawal).status, 'sent');
+    assert.equal(restored.balance(creator.id).available, 0);
+  } finally { restored.close(); }
+  console.log('PASS manual cashier HTTP: pending claims, authorized one-click approval, replay protection, isolated cash, payout reservation and release, and disk persistence.');
 
   console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, virtual tips and retries, restart persistence, administrator MFA and authorization, live chat, and blocked cashier.');
 }

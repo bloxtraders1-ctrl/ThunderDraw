@@ -21,6 +21,7 @@ if (runtimePath && (!path.isAbsolute(runtimePath) || !fs.statSync(runtimePath).i
 }
 // Keep virtual credits separate from customer funds until there is a verified cash ledger.
 const paymentsEnabled = false;
+const manualCashEnabled = process.env.THUNDERDRAW_CASHIER_ENABLED === '1';
 
 
 const capture = path.join(__dirname, 'browser');
@@ -39,9 +40,10 @@ const coinflipEnabled = process.env.THUNDERDRAW_COINFLIP !== '0';
 const { createAccounts, AccountError, affiliateRate, minimumAffiliateClaimCents, affiliateWithdrawalBalance } = require('./accounts.cjs');
 const accountPages = require('./account-pages.cjs');
 const walletPages = require('./wallet-pages.cjs');
+const { cashWalletPage, cashQueuePage } = require('./manual-cash-pages.cjs');
 const { migrateInventory, creditDrops } = require('./cash-settlement.cjs');
 const { adminRoute, isAdmin, adminPage } = require('./admin-page.cjs');
-const { accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance } = require('./account-controls.cjs');
+const { accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance, parseDollars } = require('./account-controls.cjs');
 const { weekStart, raceWindow, racePrizes, trackRaceStake, decideRacePrize } = require('./weekly-race.cjs');
 const { racePage, creatorRacePage } = require('./race-page.cjs');
 const { cooldown, progression, addWager, awardLevelBonuses, welcomeAvailable, rewardPackLadder, rewardPackStatus, rankForPackSlot } = require('./levels.cjs');
@@ -74,6 +76,21 @@ const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('.
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const enrolments = new Map();
 const dataDirectory = runtimePath || __dirname;
+const cashLedgerModule = manualCashEnabled ? require('./cash-ledger.cjs') : null;
+let cashLedger;
+if (manualCashEnabled) {
+  if (!runtimePath || !publicOrigin ||
+      !(process.env.THUNDERDRAW_ADMIN_IDS || '').split(',').some(id => /^[a-f0-9]{64}$/i.test(id.trim()))) {
+    throw new Error('Configure the HTTPS origin, persistent data directory, and cashier administrator IDs before enabling cash payments.');
+  }
+  const storage = fs.realpathSync(runtimePath);
+  const ledgerFile = process.env.THUNDERDRAW_CASH_LEDGER || path.join(storage, 'cash.sqlite');
+  if (!path.isAbsolute(ledgerFile) || fs.realpathSync(path.dirname(ledgerFile)) !== storage ||
+      fs.existsSync(ledgerFile) && fs.lstatSync(ledgerFile).isSymbolicLink()) {
+    throw new Error('The cash ledger must be a file on the configured data disk.');
+  }
+  cashLedger = cashLedgerModule.openCashLedger(ledgerFile);
+}
 const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
 const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
@@ -1006,7 +1023,9 @@ function siteHeader(route, account, query) {
           <path d="M20 4H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3v4l4-4h9a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2ZM7 9h10M7 13h7"/>
         </svg>
       </button>
-      ${account ? walletPages.headerDeposit(wallet, activeDepositAddresses(depositSettings())) : ''}
+      ${account ? cashLedger
+        ? `<a class="td-wallet-entry" href="/en/wallet" aria-label="Open cash wallet">Wallet</a>`
+        : walletPages.headerDeposit(wallet, activeDepositAddresses(depositSettings())) : ''}
       ${accountPages.headerAccount(account, route, googleAuth.configured, isAdmin(account, profiles.list) ? adminRoute : '',
         wallet && accountRole(wallet) === 'streamer', {
           initial, status: query.get('status'), referral: initial === 'signup' ? profiles.invite(query.get('ref')) || '' : ''
@@ -1130,7 +1149,9 @@ const server = http.createServer(async (req,res) => {
       let html=String(data);
       html = html.replace(/<head\b[^>]*>/i, '$&<link rel="stylesheet" href="/_local/staging.css">');
       if (!paymentsEnabled) {
-        html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">Cash play, deposits, and withdrawals are unavailable.</aside>');
+        const availability = cashLedger ? 'Cash play is unavailable. Deposits and withdrawals are available in Wallet.'
+          : 'Cash play, deposits, and withdrawals are unavailable.';
+        html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">' + availability + '</aside>');
       }
       if (route && /^\/en\/(?:mystery-boxes|case-battles|raffles|streamer|coinflip|limbo|mines|towers|keno|blackjack|item-upgrader)(?:\/|$)/.test(route)) {
         html = html.replace(/<head\b[^>]*>/i, tag => tag +
@@ -1187,7 +1208,7 @@ const server = http.createServer(async (req,res) => {
     if (url.origin !== local) return send(400,'text/plain','Invalid request target.');
     route = url.pathname;
     if (route === '/healthz' && req.method === 'GET') {
-      return send(200, 'application/json', JSON.stringify({ status: 'ok', environment: publicOrigin ? 'render' : 'staging', paymentsEnabled }));
+      return send(200, 'application/json', JSON.stringify({ status: 'ok', environment: publicOrigin ? 'render' : 'staging', paymentsEnabled: Boolean(cashLedger), ...(cashLedger && { cashPlayEnabled: false }) }));
     }
     if (hostHeader !== canonicalHost) {
       if (req.method === 'GET' || req.method === 'HEAD') return redirectTo(res, url.href);
@@ -1198,7 +1219,8 @@ const server = http.createServer(async (req,res) => {
     try { decodedPath = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); } catch { return send(400,'text/plain','Invalid path.'); }
     if (/(?:^|\/)(?:\.td-accounts|\.git|\.env|browser|recovered|node_modules)(?:\/|$)/i.test(decodedPath) || /(?:^|\/)(?:google-auth\.local\.json|local-upgrader\.json|local-battles\.json|package\.json|LAUNCH-READINESS\.md)(?:\/|$)/i.test(decodedPath) || /\.(?:cjs(?:\.js)?|pem|key|sqlite|db|log|zip)(?:\/|$)/i.test(decodedPath)) return send(404,'text/plain','Page not found.');
     if (route === '/_local/staging.css' && req.method === 'GET') return send(200, 'text/css; charset=utf-8', fs.readFileSync(path.join(__dirname, 'product', 'staging.css')));
-    if (!paymentsEnabled && /^\/auth\/(?:deposit|withdraw(?:-cash|-affiliate)?)\/?$/i.test(route)) {
+    const manualCashWrite = cashLedger && req.method === 'POST' && ['/auth/deposit', '/auth/withdraw-cash'].includes(route);
+    if (!manualCashWrite && !paymentsEnabled && /^\/auth\/(?:deposit|withdraw(?:-cash|-affiliate)?)\/?$/i.test(route)) {
       return send(403, 'application/json', '{"message":"Deposits and withdrawals are unavailable."}');
     }
     if (/^\/(?:en\/)?auth\/google(?:\/|$)/i.test(route)) {
@@ -1228,8 +1250,11 @@ const server = http.createServer(async (req,res) => {
       const renderAdmin = (status, params, error = '') => {
         const race = raceConfig(params.get('period'));
         const raceJournal = readRaceJournal(race.monthly ? monthlyRaceFile : raceFile);
+        const rows = cashLedger?.pendingManual();
+        const cashQueue = rows && { count: rows.length,
+          html: params.get('tab') === 'cashier' ? cashQueuePage(rows, adminRoute, profiles.get) : '' };
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
-          adminPage(raceEntries(), { actor: requester.id, params, error, raceJournal, race, depositsConfig: depositSettings() }), '',
+          adminPage(raceEntries(), { actor: requester.id, params, error, raceJournal, race, cashQueue, depositsConfig: depositSettings() }), '',
           '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
           .replace('<body>', '<body data-td-site>'));
       };
@@ -1246,6 +1271,20 @@ const server = http.createServer(async (req,res) => {
         return send(404, 'text/plain; charset=utf-8', 'Page not found.');
       }
       const operation = fields.get('operation');
+      if (cashLedger && ['cash-approve', 'cash-sent', 'cash-reject'].includes(operation)) {
+        const queue = new URLSearchParams({ tab: 'cashier' });
+        let result;
+        try {
+          result = cashLedger.decideManual({ id: fields.get('record'), actor: requester.id,
+            operation: operation.slice(5), reference: fields.get('reference') });
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return req.headers.accept === 'application/json'
+            ? send(409, 'application/json', JSON.stringify({ message: error.message })) : renderAdmin(409, queue, error.message);
+        }
+        return req.headers.accept === 'application/json'
+          ? json({ status: result.status }) : redirectTo(res, adminRoute + '?tab=cashier');
+      }
       if (!paymentsEnabled && ['approve', 'mark-sent', 'save-deposit-address', 'creator-cashout-pay'].includes(operation)) {
         return send(403, 'application/json', '{"message":"Cashier approvals and payouts are unavailable."}');
       }
@@ -1505,7 +1544,7 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && route.startsWith('/en/policies/')) {
       const key = route.slice('/en/policies/'.length).replace(/\/$/, '');
       if (!hasPolicy(key)) return send(404, 'text/plain; charset=utf-8', 'Policy not found.');
-      const page = policyPage(key);
+      const page = policyPage(key, Boolean(cashLedger));
       return send(200, 'text/html; charset=utf-8', documentPage(page.title, page.body));
     }
     if (route.startsWith(creatorRacePrefix) || route === creatorRacePrefix.slice(0, -1)) {
@@ -1788,6 +1827,52 @@ const server = http.createServer(async (req,res) => {
       googleAuth.revokeOtherSessions(req, account.id);
       if (result.codes) return render(200, { codes: result.codes });
       return redirectTo(res, route + '?status=secured');
+    }
+    if (cashLedger && (manualCashWrite || route === '/en/wallet' && req.method === 'GET')) {
+      if (!account) return manualCashWrite
+        ? send(401, 'application/json', '{"message":"Sign in to use your cash wallet."}')
+        : redirectTo(res, '/en/account?auth=signin');
+      const wallet = readLocalWallet(walletPath);
+      const addresses = activeDepositAddresses(depositSettings());
+      const renderCashWallet = (status, notice, error) => {
+        route = '/en/wallet';
+        return send(status, 'text/html; charset=utf-8', documentPage('Cash wallet', cashWalletPage(
+          cashLedger.balance(account.id), cashLedger.manualHistory(account.id), addresses, wallet, notice, error)));
+      };
+      if (!manualCashWrite) return renderCashWallet(200, url.searchParams.get('status'));
+      if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open ThunderDraw to use your cash wallet."}');
+      const wantsJSON = req.headers.accept === 'application/json';
+      const reject = (status, message) => wantsJSON
+        ? send(status, 'application/json', JSON.stringify({ message })) : renderCashWallet(status, '', message);
+      const hold = accountHold(wallet);
+      if (hold) return reject(hold.status, hold.error);
+      const deposit = route === '/auth/deposit';
+      let fields;
+      let result;
+      try {
+        fields = await credentialFields(req);
+        const [asset, network] = deposit
+          ? [fields.get('currency'), fields.get('network')] : (fields.get('method') || '').split(':');
+        const receiving = Object.hasOwn(addresses, asset) && Object.hasOwn(addresses[asset], network) && addresses[asset][network];
+        if (!receiving || (deposit && fields.get('receivingAddress') !== receiving)) return reject(400, 'Choose a current payment method.');
+        if (!deposit && (wallet.profileSecurity?.totp || wallet.profileSecurity?.transactionPassword)) {
+          const verification = updateLocalWallet(walletPath, current =>
+            security.withdrawalCheck(current, fields.get('transactionPassword'), fields.get('otp')) || {});
+          if (verification.error) return reject(verification.status || 409, verification.error);
+        }
+        result = cashLedger.submitManual({
+          id: fields.get('id'), account: account.id, kind: deposit ? 'deposit' : 'withdrawal', asset, network,
+          cents: deposit ? parseDollars(fields.get('amount')) : Number(fields.get('balance')),
+          address: deposit ? receiving : (fields.get('address') || '').trim(), reference: fields.get('reference'),
+          requireFullBalance: !deposit,
+        });
+      } catch (error) {
+        if (error instanceof cashLedgerModule.CashLedgerError) return reject(409, error.message);
+        if (error instanceof AccountError) return reject(error.status, error.message);
+        throw error;
+      }
+      return wantsJSON ? json({ id: result.id, status: result.status }) :
+        redirectTo(res, '/en/wallet?status=' + (deposit ? 'submitted' : 'requested'));
     }
     if (accountRoutes.has(route) && req.method === 'GET') {
       if (url.searchParams.has('_rsc') || req.headers.rsc === '1') return send(404, 'text/plain', 'Open the local account page.');
@@ -2571,7 +2656,9 @@ const server = http.createServer(async (req,res) => {
               'Climb the monthly leaderboard through qualifying play.');
           for (const [captured, current] of homeDropCopy) data = data.replaceAll(captured, current);
           if (!paymentsEnabled) {
-            for (const [captured, current] of homePaymentCopy) data = data.replaceAll(captured, current);
+            for (const [captured, current] of homePaymentCopy) {
+              data = data.replaceAll(captured, cashLedger ? 'Open Wallet to see available payment methods.' : current);
+            }
           }
         }
         // The captured battle list has a third-party live feed. The local replay serves the list over HTTP.
@@ -2668,5 +2755,15 @@ server.requestTimeout = 30_000;
 server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxHeadersCount = 100;
+
+if (manualCashEnabled) {
+  const hasDepositMethod = Object.values(activeDepositAddresses(depositSettings()))
+    .some(networks => Object.keys(networks).length);
+  const hasCashier = profiles.list().some(profile => isAdmin(profile, profiles.list) &&
+    readLocalWallet(accountWalletPath(profile.id)).profileSecurity?.totp);
+  if (!hasDepositMethod || !hasCashier) {
+    throw new Error('Cash payments require a configured receiving address and an administrator with an authenticator.');
+  }
+}
 
 server.listen(preferredPort, host);

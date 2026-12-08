@@ -75,15 +75,21 @@ const pages = {
 const { escapeHTML } = require('./account-pages.cjs');
 function hasPolicy(key) { return Object.hasOwn(pages, key); }
 
-function policyPage(key) {
+function policyPage(key, cashWallet = false) {
   const [title, description, sections] = pages[key];
   return { title, body: `<main class="td-policy">
     <header class="td-policy-hero"><a href="/en/policies">ThunderDraw policies</a><h1>${escapeHTML(title)}</h1>
-      <p>${escapeHTML(description)}</p>${key === 'tac' ? `<p>Terms version: ${escapeHTML(termsVersion)} · Virtual credits only; no real-money services are available.</p>` : ''}</header>
+      <p>${escapeHTML(description)}</p>${key === 'tac' ? `<p>Terms version: ${escapeHTML(termsVersion)} · ${cashWallet ? 'Cash wallet transfers are available. Game balances cannot be withdrawn.' : 'Virtual credits only; no real-money services are available.'}</p>` : ''}</header>
     <div class="td-policy-layout">
       <nav aria-label="Policies">${Object.entries(pages).map(([slug, [label]]) =>
         `<a href="/en/policies/${slug}"${slug === key ? ' aria-current="page"' : ''}>${escapeHTML(label)}</a>`).join('')}</nav>
-      <article>${sections.map(([heading, copy]) => `<section><h2>${escapeHTML(heading)}</h2><p>${escapeHTML(copy)}</p></section>`).join('')}
+      <article>${sections.map(([heading, copy]) => `<section><h2>${escapeHTML(heading)}</h2><p>${escapeHTML(cashWallet && heading === 'Qualifying wagering'
+          ? 'Only available cash in the cash wallet can be withdrawn. Game balances and promotional credits stay separate.'
+          : cashWallet && heading === 'Where can I see my withdrawal progress?'
+            ? 'Open Wallet and check Cash activity for the status of your request.'
+            : cashWallet && heading === 'Why is my deposit still pending?'
+              ? 'Use Cash activity in Wallet to check the status of a submitted transaction.'
+              : copy)}</p></section>`).join('')}
       <section class="td-policy-links" aria-label="Related links"><a href="/en/policies/tac">Terms &amp; Conditions</a>
         <a href="/en/policies/complaints-policy">Complaints</a><a href="/en/race#race-rules">Race wagering rules</a></section></article>
     </div>

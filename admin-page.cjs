@@ -323,7 +323,7 @@ function streamerQueue(entries, member, now) {
     <section class="td-admin-section"><h2>Cashout and leaderboard review</h2>${reviews.join('') || '<p>No streamer requests to review.</p>'}</section>`;
 }
 
-function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {} }) {
+function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue }) {
   const entries = [...accounts].sort((a, b) => b.createdAt - a.createdAt);
   const deposits = entries.flatMap(account => (account.wallet.depositClaims || []).map(claim => ({ ...claim, account })));
   const withdrawals = entries.flatMap(account => (account.wallet.cartTransactions || [])
@@ -334,7 +334,7 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
     flags: 'Flags', race: 'Races', activity: 'Admin Activity' };
   const tab = Object.hasOwn(tabs, params.get('tab')) ? params.get('tab') : 'overview';
   const counters = {
-    cashier: deposits.filter(record => record.status === 'pending').length + withdrawals.filter(record => record.status === 'pending').length,
+    cashier: cashQueue?.count ?? (deposits.filter(record => record.status === 'pending').length + withdrawals.filter(record => record.status === 'pending').length),
     streamers: entries.reduce((sum, entry) => {
       const streamer = entry.wallet.streamer;
       const board = streamer?.campaign;
@@ -352,7 +352,7 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
     case 'flags': content = flagsPage(flags, params.get('kind')); break;
     case 'race': content = racePage(entries, raceJournal, { ...race, week: params.get('week'), now: Date.now(), admin: adminRoute }); break;
     case 'activity': content = auditPage(entries); break;
-    case 'cashier': content = cashierPage(deposits, withdrawals, params.get('queue')); break;
+    case 'cashier': content = cashQueue?.html ?? cashierPage(deposits, withdrawals, params.get('queue')); break;
     default: content = `<section class="td-admin-section"><h2>Overview</h2><div class="td-admin-overview">
       ${[['cashier', 'Cashier reviews', counters.cashier], ['streamers', 'Streamer reviews', counters.streamers],
         ['users', 'Player accounts', entries.length], ['flags', 'Review flags', counters.flags]].map(([key, label, value]) =>

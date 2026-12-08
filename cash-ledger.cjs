@@ -4,15 +4,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { normalizedQuote, verifyCashTransfer, rails } = require('./cash-chain.cjs');
-const { transactionReference } = require('./crypto-details.cjs');
+const { validPaymentNetwork } = require('./wallet-deposit.cjs');
+const { transactionReference, validDestination } = require('./crypto-details.cjs');
 const { minDeposit, minWithdrawal } = require('./wager-policy.cjs');
 
 const accountPattern = /^[a-f0-9]{64}$/;
 const orderPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const kinds = new Set(['deposit', 'withdrawal', 'creator-cashout']);
 
+class CashLedgerError extends Error {}
+
 function ensure(condition, message) {
-  if (!condition) throw new Error(message);
+  if (!condition) throw new CashLedgerError(message);
 }
 
 function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = {}) {
@@ -47,6 +50,39 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS cash_deposit_amounts
       ON cash_orders (asset, destination_key, atomic_amount) WHERE kind = 'deposit';
+    CREATE TABLE IF NOT EXISTS cash_manual (
+      id TEXT PRIMARY KEY,
+      account TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('deposit','withdrawal')),
+      status TEXT NOT NULL CHECK(status IN ('pending','approved','sent','rejected')),
+      cents INTEGER NOT NULL CHECK(cents > 0),
+      asset TEXT NOT NULL,
+      network TEXT NOT NULL,
+      address TEXT NOT NULL,
+      reference TEXT,
+      chain_key TEXT,
+      actor TEXT,
+      created_at INTEGER NOT NULL,
+      decided_at INTEGER
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS cash_manual_settled_chain_key ON cash_manual(chain_key)
+      WHERE status IN ('approved','sent') AND chain_key IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS cash_manual_account_pending_key ON cash_manual(account, chain_key)
+      WHERE status = 'pending' AND chain_key IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS cash_manual_queue ON cash_manual(status, created_at);
+    CREATE INDEX IF NOT EXISTS cash_manual_account ON cash_manual(account, created_at);
+    CREATE TABLE IF NOT EXISTS cash_manual_journal (
+      sequence INTEGER PRIMARY KEY,
+      order_id TEXT NOT NULL REFERENCES cash_manual(id),
+      account TEXT NOT NULL,
+      event TEXT NOT NULL CHECK(event IN ('deposit','reserve','payout','release')),
+      available_delta INTEGER NOT NULL,
+      reserved_delta INTEGER NOT NULL,
+      external_delta INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      CHECK(available_delta + reserved_delta + external_delta = 0),
+      UNIQUE(order_id, event)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_journal (
       sequence INTEGER PRIMARY KEY,
       order_id TEXT NOT NULL REFERENCES cash_orders(id),
@@ -77,6 +113,21 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   const writeJournal = db.prepare(`INSERT INTO cash_journal
     (order_id,account,event,available_delta,reserved_delta,external_delta,created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 
+  const getManual = db.prepare('SELECT * FROM cash_manual WHERE id = ?');
+  const getSettledReference = db.prepare(`SELECT id FROM cash_manual WHERE chain_key = ? AND status IN ('approved','sent')`);
+  const pendingReference = db.prepare("SELECT id FROM cash_manual WHERE account = ? AND chain_key = ? AND status = 'pending'");
+  const listManual = db.prepare('SELECT * FROM cash_manual WHERE account = ? ORDER BY created_at DESC, id DESC LIMIT 50');
+  const manualQueue = db.prepare(`SELECT r.*, EXISTS (
+    SELECT 1 FROM cash_manual d WHERE d.chain_key = r.chain_key AND d.id <> r.id AND d.status IN ('pending','approved','sent')
+  ) AS duplicate_reference FROM cash_manual r WHERE r.status = 'pending' ORDER BY r.created_at, r.id LIMIT 100`);
+  const countManual = db.prepare("SELECT count(*) AS total FROM cash_manual WHERE account = ? AND kind = ? AND status = 'pending'");
+  const addManual = db.prepare(`INSERT INTO cash_manual
+    (id, account, kind, status, cents, asset, network, address, reference, chain_key, created_at)
+    VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`);
+  const closeManual = db.prepare('UPDATE cash_manual SET status = ?, reference = ?, chain_key = ?, actor = ?, decided_at = ? WHERE id = ?');
+  const manualJournal = db.prepare(`INSERT INTO cash_manual_journal
+    (order_id,account,event,available_delta,reserved_delta,external_delta,created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+
   function atomic(update) {
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -94,14 +145,14 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     return selectBalance.get(account) || { available: 0, reserved: 0 };
   }
 
-  function post(row, event, availableDelta, reservedDelta) {
+  function post(row, event, availableDelta, reservedDelta, journal = writeJournal) {
     const prior = balance(row.account);
     const available = prior.available + availableDelta;
     const reserved = prior.reserved + reservedDelta;
     ensure(Number.isSafeInteger(available) && Number.isSafeInteger(reserved) && available >= 0 && reserved >= 0,
       'Insufficient available cash or balance limit reached.');
     writeBalance.run(row.account, available, reserved);
-    writeJournal.run(row.id, row.account, event, availableDelta, reservedDelta, -availableDelta - reservedDelta, now());
+    journal.run(row.id, row.account, event, availableDelta, reservedDelta, -availableDelta - reservedDelta, now());
   }
 
   function issue({ id, account, kind, cents, asset, address, source = '', atomicAmount, until }) {
@@ -155,7 +206,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
         return current;
       }
       ensure(current.status === 'pending', 'This cash order is unavailable.');
-      ensure(!selectChainKey.get(result.key), 'This chain transaction has already been used.');
+      ensure(!selectChainKey.get(result.key) && !getSettledReference.get(result.key), 'This chain transaction has already been used.');
       if (current.kind === 'deposit') post(current, 'deposit', current.cents, 0);
       else post(current, 'payout', 0, -current.cents);
       confirmOrder.run(result.reference, result.key, result.timestamp, id);
@@ -178,7 +229,63 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     });
   }
 
-  return { issue, confirm, cancel, balance, order: id => selectOrder.get(id), close: () => db.close() };
+  function submitManual({ id, account, kind, cents, asset, network, address, reference, requireFullBalance = false }) {
+    ensure(typeof id === 'string' && orderPattern.test(id), 'Invalid request ID.');
+    ensure(kind === 'deposit' || kind === 'withdrawal', 'Invalid cash request.');
+    ensure(Number.isSafeInteger(cents) && cents >= (kind === 'deposit' ? minDeposit : minWithdrawal), 'Amount is below the minimum.');
+    ensure(typeof address === 'string' && validPaymentNetwork(asset, network) &&
+      validDestination(network, address), 'Invalid asset, network or address.');
+    const deposit = kind === 'deposit';
+    const tx = deposit && typeof reference === 'string' ? transactionReference(network, reference) : null;
+    ensure(!deposit || tx, 'Enter a valid transaction ID.');
+    return atomic(() => {
+      const funds = balance(account);
+      const old = getManual.get(id);
+      if (old) {
+        ensure(old.account === account && old.kind === kind && old.cents === cents && old.asset === asset &&
+          old.network === network && old.address === address && (!deposit || old.chain_key === tx.key), 'That request ID is already in use.');
+        return old;
+      }
+      ensure(countManual.get(account, kind).total < 10, 'Finish existing requests before submitting another.');
+      if (deposit) ensure(!pendingReference.get(account, tx.key) && !getSettledReference.get(tx.key) && !selectChainKey.get(tx.key), 'This transaction has already been submitted.');
+      if (!deposit && requireFullBalance) ensure(funds.available === cents, 'Your available cash changed. Review the amount and submit again.');
+      addManual.run(id, account, kind, cents, asset, network, address, tx?.reference ?? null, tx?.key ?? null, now());
+      const row = getManual.get(id);
+      if (!deposit) post(row, 'reserve', -cents, cents, manualJournal);
+      return row;
+    });
+  }
+
+  function decideManual({ id, actor, operation, reference }) {
+    ensure(typeof actor === 'string' && accountPattern.test(actor), 'Invalid cashier account.');
+    return atomic(() => {
+      const row = getManual.get(id);
+      ensure(row, 'This cash request could not be found.');
+      const deposit = row.kind === 'deposit';
+      ensure(operation === 'reject' || (deposit ? operation === 'approve' : operation === 'sent'), 'Invalid cashier action.');
+      const status = ({ approve: 'approved', reject: 'rejected', sent: 'sent' })[operation];
+      const tx = status === 'sent' && typeof reference === 'string' ? transactionReference(row.network, reference) : null;
+      ensure(status !== 'sent' || tx, 'Enter the payout transaction ID.');
+      if (row.status === status && (!tx || row.chain_key === tx.key)) return row;
+      ensure(row.status === 'pending', 'This cash request has already been decided.');
+      ensure(row.account !== actor, 'Another cashier must review your own cash request.');
+      if (status === 'approved') {
+        ensure(!getSettledReference.get(row.chain_key) && !selectChainKey.get(row.chain_key), 'This transaction has already been credited.');
+        post(row, 'deposit', row.cents, 0, manualJournal);
+      } else if (status === 'sent') {
+        ensure(!getSettledReference.get(tx.key) && !selectChainKey.get(tx.key), 'This payout transaction is already recorded.');
+        post(row, 'payout', 0, -row.cents, manualJournal);
+      } else if (!deposit) {
+        post(row, 'release', row.cents, -row.cents, manualJournal);
+      }
+      closeManual.run(status, tx?.reference ?? row.reference, tx?.key ?? row.chain_key, actor, now(), id);
+      return getManual.get(id);
+    });
+  }
+
+  return { issue, confirm, cancel, balance, order: id => selectOrder.get(id),
+    submitManual, decideManual, manualHistory: account => listManual.all(account),
+    pendingManual: () => manualQueue.all(), close: () => db.close() };
 }
 
-module.exports = { openCashLedger };
+module.exports = { openCashLedger, CashLedgerError };
