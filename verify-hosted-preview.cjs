@@ -215,6 +215,8 @@ async function run() {
   assert.equal(callback.headers.location, '/en/account?status=expired');
   const consentFields = { acceptTerms: '1', termsVersion, returnTo: '/en/mystery-boxes' };
   assert.match(homepage.text, /data-google-signup-form/);
+  assert.match(homepage.text, /data-google-signup-form>[\s\S]*?<button class="td-google-button" type="submit">Continue with Google/);
+  assert.doesNotMatch(homepage.text, /<summary>Sign up with Google<\/summary>/);
   const missingConsent = await send('/auth/google/signup', { body: {} });
   assert.equal(missingConsent.status, 400);
   assert.equal(missingConsent.headers['set-cookie'], undefined);
@@ -435,7 +437,8 @@ async function run() {
   assert.match((await cashWallet('withdraw')).text, /data-wallet-reserved>0\.00/);
   const historyPage = await cashWallet('history');
   assert.match(historyPage.text, /data-wallet-view="history">/);
-  assert.match(historyPage.text, /sent · /);
+  assert.match(historyPage.text, /class="td-cash-record" data-status="sent"/);
+  assert.match(historyPage.text, /<summary>Transaction ID<\/summary>/);
   const restoredWallet = await cashWallet();
   assert.match(restoredWallet.text, /<dialog id="td-deposit"/);
   assert.match(restoredWallet.text, /<button type="button" class="td-wallet-entry" data-open-deposit/);
@@ -444,8 +447,9 @@ async function run() {
   assert.doesNotMatch(restoredWallet.text, /class="td-staging-notice"/);
 
   const reserveEmail = 'reserve@example.invalid';
+  const reservePassword = randomUUID();
   const reserveSignup = await send('/auth/signup', { headers: { cookie: '' }, body: {
-    email: reserveEmail, password: randomUUID(), name: 'Reserve Fixture', acceptTerms: '1', termsVersion,
+    email: reserveEmail, password: reservePassword, name: 'Reserve Fixture', acceptTerms: '1', termsVersion,
   } });
   assert.equal(reserveSignup.status, 200, reserveSignup.text);
   const reserveProfile = JSON.parse(fs.readFileSync(path.join(accountsPath, 'profiles.json'), 'utf8'))
@@ -453,7 +457,10 @@ async function run() {
   const reserveId = reserveProfile.id;
   const reserveDeposit = randomUUID();
   await stop();
-  const { openCashLedger } = require('./cash-ledger.cjs');
+  const { openCashLedger, gameReserveAccount } = require('./cash-ledger.cjs');
+  const reserveTotp = { secret: newSecret() };
+  const [operatorRecovery] = recoveryCodes(reserveTotp);
+  fs.writeFileSync(path.join(accountsPath, reserveId + '.json'), JSON.stringify({ profileSecurity: { totp: reserveTotp } }));
   const restored = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
   try {
     assert.equal(restored.manualHistory(creator.id).find(row => row.id === secondWithdrawal).status, 'sent');
@@ -469,15 +476,16 @@ async function run() {
 
   delete env.THUNDERDRAW_CASH_PLAY_ENABLED;
   env.THUNDERDRAW_CASH_TREASURY_ID = reserveId;
+  env.THUNDERDRAW_ADMIN_IDS = fixture.id + ',' + reserveId;
   await start(customOrigin);
   const cashLogin = await send('/auth/signin', { headers: { cookie: '' },
     body: { email: 'recipient@example.invalid', password: recipientPassword } });
   const cashHeaders = { cookie: cashLogin.headers['set-cookie'].find(line => line.startsWith('__Host-td_session=')).split(';')[0] };
   const cashBalance = async () => (await send('/api/account/wallet', { headers: cashHeaders })).json().cashBalanceCents;
-  const committed = async game => {
-    const response = await send('/api/fairness/commit?game=' + game, { headers: cashHeaders, body: {} });
+  const committed = async (game, headers = cashHeaders) => {
+    const response = await send('/api/fairness/commit?game=' + game, { headers, body: {} });
     assert.equal(response.status, 200, response.text);
-    return { ...cashHeaders, 'x-td-fair-commitment': response.json().id, 'x-td-client-seed': 'fixture-seed' };
+    return { ...headers, 'x-td-fair-commitment': response.json().id, 'x-td-client-seed': 'fixture-seed' };
   };
   const testRoll = { action: 'roll', stake: '100', target: '200', id: randomUUID() };
   assert.equal((await send('/healthz')).json().cashPlayEnabled, true);
@@ -493,6 +501,26 @@ async function run() {
     body: { operation: 'cash-approve', record: reserveDeposit } });
   assert.equal(approvedReserve.status, 200, approvedReserve.text);
   assert.equal(approvedReserve.json().status, 'approved');
+  const operatorChallenge = await send('/auth/signin', { headers: { cookie: '' }, body: { email: reserveEmail, password: reservePassword } });
+  const operatorFactor = operatorChallenge.headers['set-cookie'].find(line => line.startsWith('__Host-td_factor=')).split(';')[0];
+  const operatorSession = await send('/auth/factor', { headers: { cookie: operatorFactor }, body: { code: operatorRecovery } });
+  const operatorHeaders = { cookie: operatorSession.headers['set-cookie'].find(line => line.startsWith('__Host-td_session=')).split(';')[0] };
+  assert.match((await send('/Noope-admin?tab=cashier', { headers: operatorHeaders })).text, />Fund game reserve</);
+  const allocation = { id: randomUUID(), operation: 'reserve-fund', amount: '900000' };
+  assert.equal((await send('/Noope-admin/action', { headers: { cookie: reserveCashier }, body: allocation })).status, 403);
+  assert.equal((await send('/Noope-admin/action', { headers: operatorHeaders, body: allocation })).json().replayed, false);
+  assert.equal((await send('/Noope-admin/action', { headers: operatorHeaders, body: allocation })).json().replayed, true);
+  const operatorOpening = await send('/api/packs/3/open', {
+    headers: { ...await committed('packs', operatorHeaders), 'x-open-request': randomUUID() }, body: {},
+  });
+  assert.equal(operatorOpening.status, 200, operatorOpening.text);
+  assert.equal((await send('/api/account/wallet', { headers: operatorHeaders })).json().cashBalanceCents,
+    10000000 - pack.cents + operatorOpening.json().cashPayout);
+  const operatorBonus = await send(depositRoute, { headers: operatorHeaders, body: {
+    ...form, id: randomUUID(), amount: '10', depositType: 'bonus', reference: '0x' + '8'.repeat(64),
+  } });
+  assert.equal(operatorBonus.status, 200, operatorBonus.text);
+  assert.equal(operatorBonus.json().bonus.cents, 100);
   assert.equal((await send('/healthz')).json().cashPlayEnabled, true);
   assert.doesNotMatch((await send('/en/limbo', { headers: cashHeaders })).text, /<html data-td-demo-only/);
   assert.equal((await send('/api/towers', { headers: cashHeaders })).status, 200);
@@ -596,6 +624,17 @@ async function run() {
     { balanceCents: 0, cashBalanceCents: 0, reservedCents: 0 });
   assert.equal((await checked('/api/keno?mode=demo&session=' + randomUUID(), { headers: newHeaders })).balanceCents, 100000);
   assert.equal((await checked('/api/account/wallet', { headers: newHeaders })).balanceCents, 0);
+  const newDepositId = randomUUID();
+  await checked(depositRoute, { headers: newHeaders, body: {
+    ...form, id: newDepositId, amount: '5', reference: '0x' + '7'.repeat(64),
+  } });
+  await checked('/Noope-admin/action', { headers: { cookie: reserveCashier },
+    body: { operation: 'cash-approve', record: newDepositId } });
+  const newRoll = await checked('/api/limbo', { headers: await committed('limbo', newHeaders),
+    body: { action: 'roll', id: randomUUID(), stake: 100, target: 200 } });
+  assert.equal(newRoll.cashBalanceCents, 400 + newRoll.round.payoutCents);
+  const newId = JSON.parse(fs.readFileSync(path.join(accountsPath, 'profiles.json'), 'utf8'))
+    .find(profile => profile.email === 'new-cash@example.invalid').id;
 
   const offerPage = await send('/en/wallet', { headers: cashHeaders });
   assert.match(offerPage.text, /Deposit with bonus/);
@@ -630,7 +669,8 @@ async function run() {
   try {
     assert.equal(played.balance(creator.id).available, cleared.cashBalanceCents);
     assert.equal(played.bonusRemaining(creator.id), 0);
-    assert.equal(played.balance(creator.id).available + played.balance(reserveId).available, 100011000);
+    assert.equal([creator.id, reserveId, newId, gameReserveAccount]
+      .reduce((sum, id) => sum + played.balance(id).available, 0), 100011500);
   } finally { played.close(); }
   console.log('PASS hosted cash play: all Originals, Item Upgrader, packs, Case Battles, isolated demos, conserved cash, and cashier-funded deposit bonuses.');
   console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, cash-only Wallet, isolated game demos, restart persistence, administrator MFA and authorization, and live chat.');

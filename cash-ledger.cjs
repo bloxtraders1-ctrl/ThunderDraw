@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { normalizedQuote, verifyCashTransfer, rails } = require('./cash-chain.cjs');
 const { validPaymentNetwork } = require('./wallet-deposit.cjs');
@@ -10,6 +11,7 @@ const { minDeposit, minWithdrawal, wagerCredit, dollars } = require('./wager-pol
 
 const accountPattern = /^[a-f0-9]{64}$/;
 const orderPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const gameReserveAccount = createHash('sha256').update('ThunderDraw internal game reserve v1').digest('hex');
 const kinds = new Set(['deposit', 'withdrawal', 'creator-cashout']);
 
 class CashLedgerError extends Error {}
@@ -47,6 +49,13 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       reference TEXT,
       chain_key TEXT UNIQUE,
       confirmed_at INTEGER
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_reserve_transfers (
+      id TEXT PRIMARY KEY,
+      operator TEXT NOT NULL,
+      direction TEXT NOT NULL CHECK(direction IN ('fund','release')),
+      cents INTEGER NOT NULL CHECK(cents > 0),
+      created_at INTEGER NOT NULL
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS cash_deposit_amounts
       ON cash_orders (asset, destination_key, atomic_amount) WHERE kind = 'deposit';
@@ -148,6 +157,8 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     PRAGMA foreign_keys = ON;
   `);
   const selectBalance = db.prepare('SELECT available, reserved FROM cash_balances WHERE account = ?');
+  const getReserveTransfer = db.prepare('SELECT * FROM cash_reserve_transfers WHERE id = ?');
+  const addReserveTransfer = db.prepare('INSERT INTO cash_reserve_transfers VALUES (?, ?, ?, ?, ?)');
   const writeBalance = db.prepare(`INSERT INTO cash_balances VALUES (?, ?, ?)
     ON CONFLICT(account) DO UPDATE SET available=excluded.available, reserved=excluded.reserved`);
   const selectOrder = db.prepare('SELECT * FROM cash_orders WHERE id = ?');
@@ -230,6 +241,29 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   function balance(account) {
     ensure(typeof account === 'string' && accountPattern.test(account), 'Invalid cash account ID.');
     return selectBalance.get(account) || { available: 0, reserved: 0 };
+  }
+
+  function moveGameReserve({ id, operator, direction, cents }) {
+    ensure(orderPattern.test(id || '') && operator !== gameReserveAccount, 'Invalid reserve request.');
+    ensure(['fund', 'release'].includes(direction) && Number.isSafeInteger(cents) && cents > 0, 'Enter a valid reserve amount.');
+    return atomic(() => {
+      const prior = getReserveTransfer.get(id);
+      if (prior) {
+        ensure(prior.operator === operator && prior.direction === direction && prior.cents === cents, 'This reserve request ID was already used.');
+        return { replayed: true };
+      }
+      const funding = direction === 'fund';
+      const source = funding ? operator : gameReserveAccount;
+      const destination = funding ? gameReserveAccount : operator;
+      const from = balance(source);
+      const to = balance(destination);
+      ensure(!funding || !bonusRemaining(operator), 'Finish your deposit bonus wagering before funding the reserve from your wallet.');
+      ensure(from.available >= cents && Number.isSafeInteger(to.available + cents), 'The source cannot cover this amount from available cash.');
+      writeBalance.run(source, from.available - cents, from.reserved);
+      writeBalance.run(destination, to.available + cents, to.reserved);
+      addReserveTransfer.run(id, operator, direction, cents, now());
+      return { replayed: false };
+    });
   }
 
   function post(row, event, availableDelta, reservedDelta, journal = writeJournal) {
@@ -489,11 +523,11 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   return { issue, confirm, cancel, balance, order: id => selectOrder.get(id),
     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
-    pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress,
+    pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress, moveGameReserve,
     hasApprovedDeposit: (account, cents) => Boolean(approvedDeposit.get(account, cents, account, cents)),
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,
     })), close: () => db.close() };
 }
 
-module.exports = { openCashLedger, CashLedgerError };
+module.exports = { openCashLedger, CashLedgerError, gameReserveAccount };

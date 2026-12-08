@@ -5,7 +5,10 @@ function showAccountPane(popup, mode) {
     pane.hidden = pane.dataset.authPane !== mode;
   }
   if (!popup.open) popup.showModal();
-  popup.querySelector('[data-auth-pane]:not([hidden]) input')?.focus();
+  popup.scrollTop = 0;
+  const pane = popup.querySelector('[data-auth-pane]:not([hidden])');
+  const first = pane?.querySelector('[data-google-signup-form] button') || pane?.querySelector('input:not([type="hidden"])');
+  first?.focus({ preventScroll: true });
 }
 
 const initialAccountPopup = document.getElementById('td-auth-popup');

@@ -88,7 +88,7 @@ function cashPlayProblem() {
   if (!cashLedger) return 'Enable the cashier first. See the cashier startup messages.';
   if (!cashTreasuryId) return 'Set THUNDERDRAW_CASH_TREASURY_ID in Render Environment.';
   if (!/^[a-f0-9]{64}$/.test(cashTreasuryId)) return 'Use the full 64-character Account ID from Account → Security.';
-  if (!profiles.get(cashTreasuryId)) return 'The reserve account does not exist in this service’s accounts directory.';
+  if (!profiles.get(cashTreasuryId)) return 'The configured reserve operator does not exist in this service’s accounts directory.';
   return '';
 }
 const cashPlayReady = () => cashPlayRequested && !cashPlayProblem();
@@ -225,9 +225,7 @@ function cashWalletFields(accountId) {
 }
 
 function cashWalletOptions(account) {
-  const reserve = cashPlayRequested && account.id === cashTreasuryId;
-  const offerVisible = cashPlayReady();
-  return { reserve, offerVisible, bonusAvailable: !reserve && offerVisible,
+  return { bonusAvailable: cashPlayReady(),
     bonusRemaining: cashLedger?.bonusRemaining(account.id) ?? 0, bonusProgress: cashLedger?.bonusProgress(account.id) ?? 100 };
 }
 
@@ -236,7 +234,7 @@ const hasVipDeposit = (wallet, id) => vip.eligible(wallet) ||
 
 function cashAction(account, wallet, game, id, settings) {
   const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
-  return { account: account.id, treasury: cashTreasuryId, id, game,
+  return { account: account.id, treasury: cashLedgerModule.gameReserveAccount, id, game,
     signature: JSON.stringify(settings), maxStake, dailyStake };
 }
 
@@ -1314,7 +1312,9 @@ const server = http.createServer(async (req,res) => {
         const raceJournal = readRaceJournal(race.monthly ? monthlyRaceFile : raceFile);
         const rows = cashLedger?.pendingManual();
         const cashQueue = rows && { count: rows.length,
-          html: params.get('tab') === 'cashier' ? cashQueuePage(rows, adminRoute, profiles.get) : '' };
+          html: params.get('tab') === 'cashier' ? cashQueuePage(rows, adminRoute, profiles.get,
+            requester.id === cashTreasuryId ? { available: cashLedger.balance(cashLedgerModule.gameReserveAccount).available,
+              wallet: cashLedger.balance(requester.id).available, moved: params.get('reserve') === 'updated' } : null) : '' };
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
           adminPage(raceEntries(), { actor: requester.id, params, error, raceJournal, race, cashQueue, depositsConfig: depositSettings() }), '',
           '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
@@ -1333,6 +1333,21 @@ const server = http.createServer(async (req,res) => {
         return send(404, 'text/plain; charset=utf-8', 'Page not found.');
       }
       const operation = fields.get('operation');
+      if (cashLedger && ['reserve-fund', 'reserve-release'].includes(operation)) {
+        if (requester.id !== cashTreasuryId) return send(403, 'application/json', '{"message":"Only the configured reserve operator can move reserve funds."}');
+        let result;
+        try {
+          result = cashLedger.moveGameReserve({ id: fields.get('id'), operator: requester.id,
+            direction: operation.slice(8), cents: parseDollars(fields.get('amount')) });
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return req.headers.accept === 'application/json'
+            ? send(409, 'application/json', JSON.stringify({ message: error.message }))
+            : renderAdmin(409, new URLSearchParams({ tab: 'cashier' }), error.message);
+        }
+        return req.headers.accept === 'application/json'
+          ? json(result) : redirectTo(res, adminRoute + '?tab=cashier&reserve=updated');
+      }
       if (hostedDemoOnly && ['adjust', 'pay-race-prize', 'creator-campaign-settle'].includes(operation)) {
         return send(403, 'application/json', '{"message":"Balance credits are unavailable."}');
       }
@@ -1341,7 +1356,8 @@ const server = http.createServer(async (req,res) => {
         let result;
         try {
           result = cashLedger.decideManual({ id: fields.get('record'), actor: requester.id,
-            operation: operation.slice(5), reference: fields.get('reference'), treasury: !cashPlayProblem() ? cashTreasuryId : undefined,
+            operation: operation.slice(5), reference: fields.get('reference'),
+            treasury: !cashPlayProblem() ? cashLedgerModule.gameReserveAccount : undefined,
             operator: cashTreasuryId });
         } catch (error) {
           if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
@@ -2368,7 +2384,7 @@ const server = http.createServer(async (req,res) => {
         const terms = cashTerms(pack.cents, highestDrop, borrow);
         try {
           const result = cashLedger.playInstant({
-            account: account.id, treasury: cashTreasuryId, id: receiptId, game: 'packs',
+            account: account.id, treasury: cashLedgerModule.gameReserveAccount, id: receiptId, game: 'packs',
             signature: JSON.stringify({ packId: pack.id, borrow }), stake: terms.stake,
             maxPayout: terms.payout, maxStake, dailyStake,
           }, date => {

@@ -1,27 +1,28 @@
-[data-td-site] {
-  --td-button-blue: #4db5db;
-  --td-button-hover: #78cbea;
-  --td-button-ink: #10212d;
+[data-td-site] :is(
+  .td-fair-launch, [data-vip-popup], .td-chat-rules-button,
+  .td-house-rules > summary, .td-withdraw-help > summary, .td-race-rules > summary,
+  [data-auth-logout],
+  .td-profile-page :is(button:not([role="tab"]), a.td-account-button, a.td-account-secondary)
+) {
+  background: #4db5db;
+  border-color: transparent;
+  color: #10212d;
 }
-
-[data-td-site] :is(button, input[type="submit"], [role="button"], a.td-account-button,
-  a.td-account-secondary, a.td-vip-action, a.button, a.td-site-signup, a.td-site-create):not(
-    .td-board-tile, .upgrade-card, .td-demo-switch, [role="switch"], [role="tab"], [data-tile],
-    [aria-pressed], .td-chat-close, .td-auth-dialog-close) {
-  background: var(--td-button-blue) !important;
-  border-color: transparent !important;
-  color: var(--td-button-ink) !important;
+[data-td-site] :is(
+  .td-fair-launch, [data-vip-popup], .td-chat-rules-button,
+  .td-house-rules > summary, .td-withdraw-help > summary, .td-race-rules > summary,
+  [data-auth-logout], .td-profile-page :is(button, a.td-account-button, a.td-account-secondary)
+):hover:not(:disabled, [aria-disabled="true"]) {
+  background: #78cbea;
+  color: #10212d;
 }
-[data-td-site] :is(button, input[type="submit"], [role="button"], a.td-account-button,
-  a.td-account-secondary, a.td-vip-action, a.button, a.td-site-signup, a.td-site-create):not(
-    .td-board-tile, .upgrade-card, .td-demo-switch, [role="switch"], [role="tab"], [data-tile],
-    [aria-pressed], .td-chat-close, .td-auth-dialog-close):hover:not(:disabled, [aria-disabled="true"]) {
-  background: var(--td-button-hover) !important;
+[data-td-site] :is(.td-house-rules, .td-withdraw-help, .td-race-rules) > summary {
+  width: fit-content;
+  padding: 7px 12px;
+  border-radius: 6px;
 }
-[data-td-site] :is(button, input[type="submit"], [role="button"]):not(
-  .td-board-tile, .upgrade-card, .td-demo-switch, [role="switch"], [role="tab"], [data-tile],
-  [aria-pressed], .td-chat-close, .td-auth-dialog-close):is(:disabled, [aria-disabled="true"]) {
-  background: #29495d !important;
-  color: #b7d0de !important;
+[data-td-site] .td-profile-page button:disabled {
+  background: #29495d;
+  color: #b7d0de;
 }
 [data-td-site] [data-td-home-signup][hidden] { display: none !important; }

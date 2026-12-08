@@ -10,9 +10,11 @@ Apply this patch over the existing Cash Play project. It includes the restored W
 
 ## Existing Render service
 
-Keep the configured cashier, deposit addresses, admin accounts, and persistent disk. Set `THUNDERDRAW_CASH_TREASURY_ID` to the full Account ID of the existing reserve account. The single reserve covers all players. You can copy the ID from Account → Security. A previously configured `THUNDERDRAW_CASH_PLAY_ENABLED=1` still works; the reserve ID also enables cash play when that flag is unset.
+Keep the existing cashier configuration, data directory, and disk. `THUNDERDRAW_CASH_TREASURY_ID` now identifies the administrator who manages the reserve. Keep the existing full Account ID. That login is also a regular player and can place cash wagers and use deposit bonuses. Every new account starts with a zero cash balance and can play once it has approved funds.
 
-Check `/healthz` after deploying. Both `paymentsEnabled` and `cashPlayEnabled` should be `true`. The startup log identifies a missing or invalid reserve setting. A wager whose maximum payout exceeds the reserve is declined before charging the player. Cash for active rounds is reserved until the round finishes. Fund the reserve through the existing cashier with operating funds.
+After deployment, sign in as the configured operator with MFA, open **Admin → Cashier → Game reserve**, and use **Fund game reserve** to move the amount you choose from your approved operator cash. Keep what you want to play with in your Wallet. Existing balances stay where they are until you make this transfer. The same panel can return uncommitted funds to the operator Wallet. Reserve movements and wager settlements are recorded on the existing disk.
+
+Check `/healthz` for `paymentsEnabled: true` and `cashPlayEnabled: true`. Each wager must fit what the reserve can pay. Existing games with funds already held continue using the reserve recorded when those games started.
 
 ## Deposit bonus
 
@@ -26,4 +28,4 @@ Run `npm test`. The hosted test exercises all cash games, demo isolation, deposi
 
 Open the Wallet using the balance button in the header. The Withdraw tab accepts a specific USD amount, shows wagering progress, and reserves only that withdrawal amount. The current limits are $5 for a standard deposit and $15 for a withdrawal.
 
-The configured reserve account can review its own requests when it is also signed in as an administrator with MFA. Other accounts still require a different cashier. Reserve funds already set aside for active games cannot be withdrawn. The tests use disposable balances and synthetic transaction IDs.
+The configured reserve operator can review their own requests when it is also signed in as an administrator with MFA. Other accounts still require a different cashier. Reserve funds already set aside for active games cannot be withdrawn. The tests use disposable balances and synthetic transaction IDs.

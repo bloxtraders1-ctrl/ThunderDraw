@@ -82,18 +82,18 @@ function authControls(mode, configured, referral, status, initial) {
     <h2>${signingUp ? 'Create your account' : 'Sign in to ThunderDraw'}</h2>
     ${initial === mode ? notice(status) : ''}
     ${configured && !signingUp ? '<a class="td-google-button" data-google-start href="/auth/google/start">Continue with Google</a><div class="td-auth-divider">or continue with email</div>' : ''}
-    ${configured && signingUp ? `<details><summary>Sign up with Google</summary>
-      <form method="post" action="/auth/google/signup" data-thunder-auth data-google-signup-form>
+    ${configured && signingUp ? `<form method="post" action="/auth/google/signup" data-thunder-auth data-google-signup-form>
         <input type="hidden" name="termsVersion" value="${escapeHTML(termsVersion)}">
-        <label>Invite code (optional)<input name="ref" value="${escapeHTML(referral)}" maxlength="20"></label>
+        <button class="td-google-button" type="submit">Continue with Google</button>
         <div class="td-auth-consent"><input id="td-google-consent" type="checkbox" name="acceptTerms" value="1" required>
           <div><label for="td-google-consent">I confirm I am at least 18 (or the higher legal minimum age in my location) and agree to the Terms &amp; Conditions.</label>
           <p><a href="/en/policies/tac" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> · <a href="/en/policies/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy policy</a></p></div>
         </div>
+        <details class="td-signup-invite"><summary>Add an invite code</summary>
+          <label>Invite code (optional)<input name="ref" value="${escapeHTML(referral)}" maxlength="20"></label>
+        </details>
         <p class="td-auth-notice" data-auth-error role="alert" hidden></p>
-        <button class="td-google-button" type="submit">Continue with Google</button>
-      </form>
-    </details>` : ''}
+      </form><div class="td-auth-divider">or continue with email</div>` : ''}
     <form method="post" action="/auth/${signingUp ? 'signup' : 'signin'}" data-thunder-auth>
       ${signingUp ? '<label>Display name<input name="name" autocomplete="nickname" minlength="2" maxlength="32" required></label>' : ''}
       <label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label>

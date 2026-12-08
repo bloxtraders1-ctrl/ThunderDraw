@@ -489,3 +489,33 @@
   .td-deposit-panel :is(input:not([type="radio"]), select) { font-size: 16px; }
   .td-deposit-close { min-width: 44px; min-height: 44px; }
 }
+
+.td-cash-history h2 { margin: 0; font-size: 18px; }
+.td-cash-records { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.td-cash-record {
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #364954;
+  border-radius: 10px;
+  background: #202b32;
+}
+.td-cash-record-head { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.td-cash-record-icon { width: 30px; height: 30px; align-self: center; }
+.td-cash-record-network, .td-cash-record time { display: block; color: #b4c5d2; font-size: 12px; }
+.td-cash-record-total { display: grid; gap: 4px; justify-items: end; text-align: end; }
+.td-cash-record-status { padding: 3px 7px; border-radius: 6px; font-size: 11px; color: #d0e3f0; background: #2d4353; }
+[data-status="approved"] .td-cash-record-status, [data-status="sent"] .td-cash-record-status { background: #244538; color: #b3f0cc; }
+[data-status="pending"] .td-cash-record-status { background: #473c29; color: #ffe0a6; }
+[data-status="rejected"] .td-cash-record-status { background: #4b3137; color: #ffd0d9; }
+.td-cash-record > p { margin: 8px 0 0; color: #bfd0da; }
+.td-cash-record-reference { margin-top: 10px; }
+.td-cash-record-reference summary { cursor: pointer; color: #a5dff1; }
+.td-cash-record-reference > div { display: flex; gap: 8px; align-items: flex-start; margin-top: 6px; }
+.td-cash-record-reference code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.td-cash-record-reference button { padding: 5px 9px; border: 1px solid #496577; border-radius: 5px; background: #2d4149; color: #e1f4fa; cursor: pointer; }
+.td-cash-history-empty { color: #b4c5d2; }
+@media (max-width: 480px) {
+  .td-cash-record { padding: 10px; }
+  .td-cash-record-head { grid-template-columns: 24px minmax(0, 1fr) auto; gap: 7px; }
+  .td-cash-record-icon { width: 24px; height: 24px; }
+}
