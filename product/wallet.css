@@ -96,6 +96,7 @@
 .td-wallet-withdraw-summary a, .td-wallet-withdraw-form > a { color: var(--td-primary); }
 .td-wallet-withdraw-form :is(input, select) { padding-inline: 12px; }
 .td-wallet-withdraw-form select { appearance: auto; }
+.td-wallet-withdraw-form[data-manual-wallet-form] { display: grid; gap: 20px; }
 .td-deposit-rail { padding: 20px; background: var(--td-rail); }
 .td-deposit-selected {
   display: grid;
@@ -479,6 +480,7 @@
 @media (max-width: 580px) {
   .td-crypto-choices { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
   .td-crypto-choices .td-deposit-selected { min-height: 105px; }
+  .td-crypto-choices.td-manual-crypto-choice { grid-template-columns: minmax(0,1fr); }
 }
 
 @media (max-width: 660px) {

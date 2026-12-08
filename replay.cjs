@@ -24,8 +24,9 @@ const paymentsEnabled = false;
 const hostedDemoOnly = Boolean(publicOrigin);
 const cashPlayMessage = 'Cash play is unavailable. Use Demo to play.';
 const manualCashEnabled = process.env.THUNDERDRAW_CASHIER_ENABLED === '1';
-const cashPlayRequested = process.env.THUNDERDRAW_CASH_PLAY_ENABLED === '1';
 const cashTreasuryId = (process.env.THUNDERDRAW_CASH_TREASURY_ID || '').trim().toLowerCase();
+const cashPlayFlag = process.env.THUNDERDRAW_CASH_PLAY_ENABLED;
+const cashPlayRequested = cashPlayFlag === undefined ? Boolean(cashTreasuryId) : cashPlayFlag === '1';
 
 
 const capture = path.join(__dirname, 'browser');
@@ -44,7 +45,7 @@ const coinflipEnabled = process.env.THUNDERDRAW_COINFLIP !== '0';
 const { createAccounts, AccountError, affiliateRate, minimumAffiliateClaimCents, affiliateWithdrawalBalance } = require('./accounts.cjs');
 const accountPages = require('./account-pages.cjs');
 const walletPages = require('./wallet-pages.cjs');
-const { cashWalletPage, cashQueuePage } = require('./manual-cash-pages.cjs');
+const { cashWalletPage, cashWalletHeader, cashQueuePage } = require('./manual-cash-pages.cjs');
 const { migrateInventory, creditDrops } = require('./cash-settlement.cjs');
 const { adminRoute, isAdmin, adminPage } = require('./admin-page.cjs');
 const { accountPolicy, accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance, parseDollars } = require('./account-controls.cjs');
@@ -82,8 +83,15 @@ const enrolments = new Map();
 const dataDirectory = runtimePath || __dirname;
 let cashLedgerModule;
 let cashLedger;
-let cashPlayReady = false;
-const cashGameEnabled = game => cashPlayReady && (game === 'limbo' || game === 'packs');
+function cashPlayProblem() {
+  if (!cashLedger) return 'Enable the cashier first. See the cashier startup messages.';
+  if (!cashTreasuryId) return 'Set THUNDERDRAW_CASH_TREASURY_ID in Render Environment.';
+  if (!/^[a-f0-9]{64}$/.test(cashTreasuryId)) return 'Use the full 64-character Account ID from Account → Security.';
+  if (!profiles.get(cashTreasuryId)) return 'The reserve account does not exist in this service’s accounts directory.';
+  return '';
+}
+const cashPlayReady = () => cashPlayRequested && !cashPlayProblem();
+const cashGameEnabled = game => (game === 'limbo' || game === 'packs') && cashPlayReady();
 const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
 const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
@@ -1031,7 +1039,8 @@ function siteHeader(route, account, query) {
         </svg>
       </button>
       ${account ? hostedDemoOnly
-        ? `<a class="td-wallet-entry" href="/en/wallet" aria-label="Open cash wallet">Wallet</a>`
+        ? cashWalletHeader(cashLedger?.balance(account.id), cashLedger ? activeDepositAddresses(depositSettings()) : {},
+          wallet, cashPlayRequested && account.id === cashTreasuryId)
         : walletPages.headerDeposit(wallet, activeDepositAddresses(depositSettings())) : ''}
       ${accountPages.headerAccount(account, route, googleAuth.configured, isAdmin(account, profiles.list) ? adminRoute : '',
         wallet && accountRole(wallet) === 'streamer', {
@@ -1158,11 +1167,8 @@ const server = http.createServer(async (req,res) => {
         html = html.replace(/<html\b/i, '$& data-td-demo-only');
       }
       html = html.replace(/<head\b[^>]*>/i, '$&<link rel="stylesheet" href="/_local/staging.css">');
-      if (!paymentsEnabled) {
-        const availability = cashPlayReady ? 'Cash play is available in Limbo and Mystery Boxes.'
-          : cashLedger ? 'Cash play is unavailable. Deposits and withdrawals are available in Wallet.'
-          : 'Cash play, deposits, and withdrawals are unavailable.';
-        html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">' + availability + '</aside>');
+      if (!paymentsEnabled && !hostedDemoOnly) {
+        html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">Cash play, deposits, and withdrawals are unavailable.</aside>');
       }
       if (route && /^\/en\/(?:mystery-boxes|case-battles|raffles|streamer|coinflip|limbo|mines|towers|keno|blackjack|item-upgrader)(?:\/|$)/.test(route)) {
         html = html.replace(/<head\b[^>]*>/i, tag => tag +
@@ -1219,7 +1225,7 @@ const server = http.createServer(async (req,res) => {
     if (url.origin !== local) return send(400,'text/plain','Invalid request target.');
     route = url.pathname;
     if (route === '/healthz' && req.method === 'GET') {
-      return send(200, 'application/json', JSON.stringify({ status: 'ok', environment: publicOrigin ? 'render' : 'staging', paymentsEnabled: Boolean(cashLedger), ...(cashLedger && { cashPlayEnabled: cashPlayReady }) }));
+      return send(200, 'application/json', JSON.stringify({ status: 'ok', environment: publicOrigin ? 'render' : 'staging', paymentsEnabled: Boolean(cashLedger), ...(cashLedger && { cashPlayEnabled: cashPlayReady() }) }));
     }
     if (hostHeader !== canonicalHost) {
       if (req.method === 'GET' || req.method === 'HEAD') return redirectTo(res, url.href);
@@ -1866,11 +1872,14 @@ const server = http.createServer(async (req,res) => {
         : redirectTo(res, '/en/account?auth=signin');
       const wallet = readLocalWallet(walletPath);
       const addresses = cashLedger ? activeDepositAddresses(depositSettings()) : {};
+      const deposit = route === '/auth/deposit';
+      const tab = manualCashWrite ? (deposit ? 'deposit' : 'withdraw') : url.searchParams.get('tab');
+      const reserve = cashPlayRequested && account.id === cashTreasuryId;
       const renderCashWallet = (status, notice, error) => {
         route = '/en/wallet';
         return send(status, 'text/html; charset=utf-8', documentPage('Cash wallet', cashWalletPage(
           cashLedger?.balance(account.id),
-          cashLedger?.manualHistory(account.id) ?? [], addresses, wallet, notice, error, cashPlayReady)));
+          cashLedger?.manualHistory(account.id) ?? [], addresses, wallet, notice, error, tab, reserve)));
       };
       if (!manualCashWrite) return renderCashWallet(200, url.searchParams.get('status'));
       if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open ThunderDraw to use your cash wallet."}');
@@ -1879,8 +1888,8 @@ const server = http.createServer(async (req,res) => {
         ? send(status, 'application/json', JSON.stringify({ message })) : renderCashWallet(status, '', message);
       const hold = accountHold(wallet);
       if (hold) return reject(hold.status, hold.error);
-      const deposit = route === '/auth/deposit';
-      if (!deposit && cashPlayReady && account.id === cashTreasuryId) {
+      if (!cashLedger) return reject(403, 'Cash wallet is currently unavailable.');
+      if (!deposit && reserve) {
         return reject(403, 'This balance is reserved for game payouts.');
       }
       let fields;
@@ -1907,8 +1916,8 @@ const server = http.createServer(async (req,res) => {
         if (error instanceof AccountError) return reject(error.status, error.message);
         throw error;
       }
-      return wantsJSON ? json({ id: result.id, status: result.status }) :
-        redirectTo(res, '/en/wallet?status=' + (deposit ? 'submitted' : 'requested'));
+      return wantsJSON ? json({ id: result.id, status: result.status, ...(!deposit && cashLedger.balance(account.id)) }) :
+        redirectTo(res, deposit ? '/en/wallet?status=submitted' : '/en/wallet?tab=withdraw&status=requested');
     }
     if (accountRoutes.has(route) && req.method === 'GET') {
       if (url.searchParams.has('_rsc') || req.headers.rsc === '1') return send(404, 'text/plain', 'Open the local account page.');
@@ -2900,12 +2909,8 @@ if (manualCashEnabled) {
 }
 
 if (cashPlayRequested) {
-  if (cashLedger && /^[a-f0-9]{64}$/.test(cashTreasuryId) &&
-      profiles.get(cashTreasuryId) && cashLedger.balance(cashTreasuryId).available > 0) {
-    cashPlayReady = true;
-  } else {
-    console.error('Cash play disabled: enable the cashier and configure a funded THUNDERDRAW_CASH_TREASURY_ID.');
-  }
+  const problem = cashPlayProblem();
+  console[problem ? 'error' : 'log'](problem ? 'Cash play disabled: ' + problem : 'Cash play enabled for Limbo and Mystery Boxes.');
 }
 
 server.listen(preferredPort, host);

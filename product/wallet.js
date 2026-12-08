@@ -108,11 +108,15 @@
       network.selectedIndex = Array.from(network.options).findIndex(option => !option.disabled);
       for (const icon of input.form.querySelectorAll('[data-wallet-asset]')) icon.hidden = icon.dataset.walletAsset !== input.value;
     }
-    for (const icon of input.form.querySelectorAll('[data-wallet-network]')) icon.hidden = icon.dataset.walletNetwork !== network.value;
     const choice = network.options[network.selectedIndex];
+    for (const icon of input.form.querySelectorAll('[data-wallet-network]')) {
+      icon.hidden = icon.dataset.walletNetwork !== network.value ||
+        Boolean(icon.dataset.networkAsset && icon.dataset.networkAsset !== choice.dataset.currency);
+    }
     input.form.querySelector('[data-receiving-address]').value = choice.dataset.address;
     input.form.querySelector('[data-deposit-route]').textContent = choice.dataset.currency + ' on ' + network.value;
-    input.form.querySelector('[data-xrp-deposit-note]').hidden = choice.dataset.currency !== 'XRP';
+    const xrpNote = input.form.querySelector('[data-xrp-deposit-note]');
+    if (xrpNote) xrpNote.hidden = choice.dataset.currency !== 'XRP';
   });
 
   document.addEventListener('input', event => {
@@ -125,6 +129,40 @@
 
   document.addEventListener('submit', async event => {
     const form = event.target;
+    if (form.matches('[data-manual-wallet-form]')) {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      if (button.disabled) return;
+      const deposit = form.dataset.manualWalletForm === 'deposit';
+      const status = form.closest('[data-wallet-view]').querySelector('[data-manual-wallet-status]');
+      button.disabled = true;
+      status.textContent = 'Submitting…';
+      status.removeAttribute('data-error');
+      try {
+        const response = await fetch(form.action, {
+          method: 'POST', headers: { Accept: 'application/json' },
+          body: new URLSearchParams(new FormData(form))
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || 'Could not submit the request.');
+        status.textContent = deposit ? 'Deposit submitted for review.' : 'Withdrawal requested.';
+        if (deposit) {
+          form.elements.id.value = crypto.randomUUID();
+          form.elements.reference.value = '';
+          form.elements.amount.value = '';
+        } else {
+          form.hidden = true;
+          window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: result.available }));
+          for (const field of document.querySelectorAll('[data-wallet-reserved]')) field.textContent = format.format(result.reserved / 100);
+        }
+      } catch (error) {
+        status.setAttribute('data-error', '');
+        status.textContent = error.message || 'Could not submit the request.';
+      } finally {
+        button.disabled = form.hidden;
+      }
+      return;
+    }
     const cash = form.matches('[data-cash-withdraw-form]');
     const withdrawal = cash || form.matches('[data-affiliate-withdraw-form]');
     if (!withdrawal && !form.matches('[data-deposit-form]')) return;
