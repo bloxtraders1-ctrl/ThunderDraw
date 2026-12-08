@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomInt, randomUUID } = require('node:crypto');
-const { progression } = require('./levels.cjs');
 const { minTip, parseTipAmount } = require('./wager-policy.cjs');
 const { profileKey } = require('./chat-players.cjs');
 
@@ -14,10 +13,10 @@ const suggestionInterval = 5 * 60 * 1000;
 const rainInterval = 30 * 60 * 1000;
 const rainJoinWindow = 2 * 60 * 1000;
 const rainCents = 250;
-const chatWagerMinimum = 10000;
 const rainWagerMinimum = 12500;
 const rainDepositMinimum = 200;
 const rainWindow = 7 * 24 * 60 * 60 * 1000;
+const battleWagerMinimum = 12500;
 
 function legacyWagers(wallet) {
   if (Array.isArray(wallet.referralEvents)) return wallet.referralEvents.map(({ date, cents }) => ({ start: date, date, cents }));
@@ -39,19 +38,19 @@ function trackChatWager(wallet, cents, now) {
   record.events = [...record.events.slice(first), { start: now, date: now, cents }];
 }
 
-function chatAccess(wallet, now) {
+function chatAccess(wallet, now, cashStake) {
   const cutoff = now - rainWindow;
-  const qualified = progression(wallet).wagered;
   const entries = wallet.chatWager ? [...wallet.chatWager.legacy, ...wallet.chatWager.events] : legacyWagers(wallet);
   const since = Math.max(cutoff, wallet.activityResetAt ?? 0);
   const wager = entries.reduce((sum, { start, date, cents }) =>
     start >= since && date <= now && Number.isSafeInteger(cents) && cents > 0 ? sum + cents : sum, 0);
   const deposited = (wallet.deposits || []).reduce((sum, { date, cents }) =>
     date >= cutoff && date <= now && Number.isSafeInteger(cents) && cents > 0 ? sum + cents : sum, 0);
-  const chatWagerLeft = Number(qualified >= BigInt(chatWagerMinimum) ? 0n : BigInt(chatWagerMinimum) - qualified);
+  const battleStake = cashStake ?? BigInt(wager);
+  const battleWagerLeft = battleStake < BigInt(battleWagerMinimum) ? battleWagerMinimum - Number(battleStake) : 0;
   const rainWagerLeft = Math.max(0, rainWagerMinimum - wager);
   const rainDepositLeft = Math.max(0, rainDepositMinimum - deposited);
-  return { chatWagerLeft, rainWagerLeft, rainDepositLeft };
+  return { battleWagerLeft, rainWagerLeft, rainDepositLeft };
 }
 
 const mentionPattern = /(?:^|\s)@(?:"([^"\r\n]+)"|([\p{L}\p{N}_.-]+))/gu;
@@ -198,10 +197,6 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
   function post(account, content, now = Date.now()) {
     const text = content?.trim();
     if (!text || text.length > messageLimit) return { status: 400, message: 'Enter a message up to 400 characters.' };
-    const eligibility = access(account.id, now);
-    if (eligibility.chatWagerLeft) {
-      return { status: 403, message: 'Reach $100 in qualifying wagers to send messages.', eligibility };
-    }
     const room = read();
     if (room.mutes?.[account.id]) return muteRejection;
     const previous = room.recentPosts?.[account.id];
@@ -238,7 +233,9 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
 
   function suggest(account, config, commission, now = Date.now()) {
     const eligibility = access(account.id, now);
-    if (eligibility.chatWagerLeft) return { status: 403, message: 'Unlock chat before suggesting a battle.', eligibility };
+    if (eligibility.battleWagerLeft) {
+      return { status: 403, message: 'Wager at least $125 in the past 7 days to suggest a battle.', eligibility };
+    }
     const room = read();
     if (room.mutes?.[account.id]) return muteRejection;
     const wait = (room.suggestedAt?.[account.id] ?? -Infinity) + suggestionInterval - now;
@@ -365,8 +362,6 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     const prior = room.tipReceipts?.[id];
     if (prior) return prior.account === account.id && prior.cents === cents ? { tipped: cents }
       : { status: 409, message: 'This tip request was already used.' };
-    const eligibility = access(account.id, now);
-    if (eligibility.chatWagerLeft) return { status: 403, message: 'Unlock chat before tipping Rain.', eligibility };
     const wait = (room.recentPosts?.[account.id]?.date ?? -Infinity) + sendInterval - now;
     if (wait > 0) return { status: 429, retryAfterMs: wait, message: 'Wait 3 seconds between messages.' };
     tick(now);
@@ -389,8 +384,6 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     const previous = room.playerTipReceipts?.[id];
     if (previous) return previous.account === account.id && previous.cents === cents && previous.username === usernameKey(username)
       ? { tipped: cents, recipient: previous.recipient } : { status: 409, message: 'This tip request was already used.' };
-    const eligibility = access(account.id, now);
-    if (eligibility.chatWagerLeft) return { status: 403, message: 'Unlock chat before tipping players.', eligibility };
     const wait = (room.recentPosts?.[account.id]?.date ?? -Infinity) + sendInterval - now;
     if (wait > 0) return { status: 429, retryAfterMs: wait, message: 'Wait 3 seconds between messages.' };
     const paid = transfer(username, cents, id);
@@ -464,4 +457,4 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
   return { connect, post, join, tip, tipPlayer, remove, tick, suggest, review, accept, setMute, muted, mutedAccounts, messageAuthor };
 }
 
-module.exports = { createLiveChat, chatAccess, trackChatWager };
+module.exports = { createLiveChat, chatAccess, trackChatWager, chatWagerWindow: rainWindow };

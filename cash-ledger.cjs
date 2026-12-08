@@ -135,6 +135,11 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       CHECK(available_delta + reserved_delta + external_delta = 0),
       UNIQUE(order_id, event)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_welcome_claims (
+      account TEXT PRIMARY KEY NOT NULL,
+      request_id TEXT,
+      result TEXT NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_plays (
       account TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -264,6 +269,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   const manualJournal = db.prepare(`INSERT INTO cash_manual_journal
     (order_id,account,event,available_delta,reserved_delta,external_delta,created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 
+  const getWelcomeClaim = db.prepare('SELECT request_id, result FROM cash_welcome_claims WHERE account = ?');
+  const writeWelcomeClaim = db.prepare('INSERT INTO cash_welcome_claims VALUES (?, ?, ?)');
+  const recentWagers = db.prepare(`SELECT stake FROM cash_plays WHERE account = ? AND created_at BETWEEN ? AND ?
+    UNION ALL SELECT stake FROM cash_game_actions WHERE account = ? AND created_at BETWEEN ? AND ? AND stake > 0`);
   const getPlay = db.prepare('SELECT * FROM cash_plays WHERE account = ? AND id = ?');
   const listPlays = db.prepare('SELECT result, created_at FROM cash_plays WHERE account = ? AND game = ? ORDER BY created_at DESC, rowid DESC LIMIT 12');
   const dailyPlays = db.prepare(`SELECT stake FROM cash_plays WHERE account = ? AND created_at >= ?
@@ -312,6 +321,29 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     writeBalance.run(treasury, reserve.available - cents, reserve.reserved);
     writeBalance.run(account, funds.available + cents, funds.reserved);
     return funds.available + cents;
+  }
+
+  function claimWelcome({ account, requestId, maxPayout }, draw) {
+    return atomic(() => {
+      const previous = getWelcomeClaim.get(account);
+      if (previous) {
+        ensure(!requestId || previous.request_id === requestId, 'Welcome packs already opened.');
+        return { ...JSON.parse(previous.result), balanceCents: balance(account).available, replayed: true };
+      }
+      const treasury = gameReserveAccount;
+      ensure(account !== treasury && balance(treasury).available >= maxPayout,
+        'The game reserve cannot cover the welcome packs right now.');
+      const claim = draw();
+      const cashPayout = claim.items.reduce((total, item) => total + item.cents, 0);
+      ensure(Number.isSafeInteger(cashPayout) && cashPayout >= 0 && cashPayout <= maxPayout &&
+        Number.isSafeInteger(cashPayout * requirements.reward), 'Invalid welcome pack payout.');
+      const balanceCents = cashPayout ? creditPromotion(account, treasury, cashPayout,
+        cashPayout * requirements.reward, 'The game reserve cannot cover the welcome packs right now.')
+        : balance(account).available;
+      const result = { ...claim, cashPayout, promoPayout: 0 };
+      writeWelcomeClaim.run(account, requestId ?? null, JSON.stringify(result));
+      return { ...result, balanceCents };
+    });
   }
 
   function transferTip({ sender, recipient, id, cents }) {
@@ -630,14 +662,22 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       ensure(Number.isSafeInteger(reserveWithHold) && reserveWithHold >= maximum,
         'The game reserve cannot cover the maximum payout for this stake.');
       ensure(Number.isSafeInteger(playerAfterStake + maximum), 'The maximum payout would exceed the wallet limit.');
-      const { result, payout, liability = 0, remember = false, qualifying = 0 } =
+      const { result, payout, liability = 0, remember = false, qualifying = 0, commission } =
         apply(state, { stake, held, maximum, date, balance: funds.available });
       ensure(Number.isSafeInteger(payout) && payout >= 0 && Number.isSafeInteger(liability) && liability >= 0 &&
         payout + liability <= maximum, 'Invalid game settlement.');
       ensure(remember || liability === 0, 'An active game must retain its payout reserve.');
+      const fee = commission?.cents ?? 0;
+      ensure(Number.isSafeInteger(fee) && fee >= 0 && payout + fee + liability <= maximum, 'Invalid battle commission.');
+      if (fee) {
+        ensure(commission.account !== account && commission.account !== reserveId, 'Invalid battle caller.');
+        const caller = balance(commission.account);
+        ensure(Number.isSafeInteger(caller.available + fee), 'The commission would exceed the caller’s wallet limit.');
+        writeBalance.run(commission.account, caller.available + fee, caller.reserved);
+      }
       const playerAfter = playerAfterStake + payout;
       writeBalance.run(account, playerAfter, funds.reserved);
-      writeBalance.run(reserveId, reserveWithHold - payout - liability, reserve.reserved);
+      writeBalance.run(reserveId, reserveWithHold - payout - fee - liability, reserve.reserved);
       if (remember) writeGameState.run(account, game, reserveId, liability, JSON.stringify(state));
       advanceBonus(account, qualifying);
       writeGameAction.run(account, id, game, reserveId, stake, payout, signature, JSON.stringify(result), date);
@@ -652,7 +692,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     managePromo, redeemPromo, listPromos: () => listPromos.all(),
     promoHistory: account => listPromoClaims.all(account), transferTip,
     tipHistory: account => listTips.all(account, account),
-    hasApprovedDeposit,
+    hasApprovedDeposit, claimWelcome,
+    welcomeClaim: account => JSON.parse(getWelcomeClaim.get(account)?.result ?? 'null'),
+    stakedSince: (account, since, date) => recentWagers.all(account, since, date, account, since, date)
+      .reduce((sum, row) => sum + BigInt(row.stake), 0n),
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,
     })), close: () => db.close() };

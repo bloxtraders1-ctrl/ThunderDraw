@@ -179,7 +179,7 @@ function cashWalletHeader(balance, addresses, securityWallet, reserve) {
       securityWallet, '', '', 'deposit', reserve)}</dialog>`;
 }
 
-function cashQueuePage(rows, url, findAccount, reserve, promos = []) {
+function cashQueuePage(rows, url, findAccount, reserve) {
   return `<section class="td-admin-section"><h2>Cashier</h2>
   ${reserve ? `<article class="td-admin-record"><h3>Game reserve</h3>
     <p>Available for payouts and bonuses <strong>${money(reserve.available)}</strong></p>
@@ -191,20 +191,6 @@ function cashQueuePage(rows, url, findAccount, reserve, promos = []) {
       <button class="td-account-button" name="operation" value="reserve-fund">Fund game reserve</button>
       <button class="td-account-secondary" name="operation" value="reserve-release">Return available reserve to my Wallet</button>
     </form></article>` : ''}
-  <article class="td-admin-record" id="promo-codes"><h3>Promo codes</h3>
-    <form method="post" action="${text(url)}/action">
-      <label>Code <input name="code" maxlength="32" required></label>
-      <label>Amount per claim (USD) <input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" required></label>
-      <label>Redemption limit (optional) <input name="limit" type="number" min="1" step="1" inputmode="numeric"></label>
-      <label><input type="checkbox" name="recentDeposit" value="1"> Require an approved deposit in the past seven days</label>
-      <button class="td-account-button" name="operation" value="promo-create">Create promo code</button>
-    </form>
-    ${promos.map(promo => `<form method="post" action="${text(url)}/action">
-      ${hidden('code', promo.code)}<strong>${text(promo.code)} · ${money(promo.cents)} per claim</strong>
-      <p>${promo.claims}${promo.redemption_limit ? ' of ' + promo.redemption_limit : ''} claimed · ${promo.recent_deposit ? 'Recent deposit required' : 'Open to all players'}</p>
-      ${promo.disabled_at === null ? '<button class="td-account-secondary" name="operation" value="promo-disable">Disable code</button>' : '<span>Disabled</span>'}
-    </form>`).join('')}
-  </article>
   ${rows.map(row => {
     const deposit = row.kind === 'deposit';
     const account = findAccount(row.account);
@@ -223,4 +209,27 @@ function cashQueuePage(rows, url, findAccount, reserve, promos = []) {
   }).join('') || '<p>No pending requests.</p>'}</section>`;
 }
 
-module.exports = { cashWalletPage, cashWalletHeader, cashQueuePage };
+function promoAdminPage(promos, url) {
+  return `<section class="td-admin-section td-admin-promos"><h2>Promo codes</h2>
+    ${promos ? `<article class="td-admin-record"><h3>Create a promo code</h3>
+      <form class="td-admin-promo-form" method="post" action="${text(url)}/action">
+        <label>Code<input name="code" maxlength="32" required></label>
+        <label>Amount per claim (USD)<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" required></label>
+        <label>Redemption limit (optional)<input name="limit" type="number" min="1" step="1" inputmode="numeric"></label>
+        <label class="td-admin-promo-check"><input type="checkbox" name="recentDeposit" value="1"> Require an approved deposit in the past seven days</label>
+        <button class="td-account-button" name="operation" value="promo-create">Create promo code</button>
+      </form></article>
+      <h3>Existing promo codes</h3>
+      ${promos.map(promo => `<article class="td-admin-record td-admin-promo-row">
+        <div><h4>${text(promo.code)} · ${money(promo.cents)} per claim</h4>
+          <p>${promo.claims}${promo.redemption_limit ? ' of ' + promo.redemption_limit : ''} claimed · ${promo.recent_deposit ? 'Recent deposit required' : 'Open to all players'}</p>
+        </div>
+        ${promo.disabled_at === null ? `<form method="post" action="${text(url)}/action">${hidden('code', promo.code)}
+          <button class="td-account-secondary" name="operation" value="promo-disable">Disable code</button>
+        </form>` : '<span>Disabled</span>'}
+      </article>`).join('') || '<p>No promo codes yet.</p>'}`
+    : '<p>Promo codes are unavailable while the cash wallet is offline.</p>'}
+  </section>`;
+}
+
+module.exports = { cashWalletPage, cashWalletHeader, cashQueuePage, promoAdminPage };

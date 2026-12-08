@@ -76,7 +76,7 @@
       <section class="td-chat-rules-eligibility" aria-labelledby="td-chat-eligibility-title">
         <h3 id="td-chat-eligibility-title">Chat and Rain eligibility</h3>
         <dl class="td-chat-rules-access">
-          <div><dt>Send messages</dt><dd><strong class="td-chat-money">$100</strong> in lifetime qualifying wagers.</dd></div>
+          <div><dt>Suggest a battle</dt><dd>Wager <strong class="td-chat-money">$125</strong> in the past 7 days.</dd></div>
           <div><dt>Join Chat Rain</dt><dd>A <strong class="td-chat-money">$2.50</strong> drop runs every 30 minutes. Join in the last two minutes. After joining, you can close chat. Requires <strong class="td-chat-money">$2</strong> in approved deposits and <strong class="td-chat-money">$125</strong> in qualifying wagers in the past 7 days.</dd></div>
           <div><dt>Tip Rain</dt><dd>Use <code>/tiprain 1.00</code> to add at least <strong class="td-chat-money">$1</strong> to the next pool. Tips carry over if nobody qualifies for a drop.</dd></div>
           <div><dt>Tip a player</dt><dd>Use <code>/tip @username 1.00</code> to send at least <strong class="td-chat-money">$1</strong> to another player.</dd></div>
@@ -224,8 +224,8 @@
   }
 
   function updateSubmit() {
-    input.disabled = muted || !connected || !eligibility || Boolean(eligibility.chatWagerLeft);
-    input.placeholder = muted ? 'Muted in chat' : eligibility?.chatWagerLeft ? 'Chat locked' : connected ? 'Message' : 'Connecting…';
+    input.disabled = muted || !connected;
+    input.placeholder = muted ? 'Muted in chat' : connected ? 'Message' : 'Connecting…';
     const wait = Math.ceil((cooldownUntil - Date.now()) / 1000);
     cooldown.hidden = wait <= 0;
     submit.dataset.cooldown = String(wait > 0);
@@ -266,9 +266,8 @@
 
   function renderEligibility(current) {
     eligibility = current;
-    access.hidden = !muted && !current?.chatWagerLeft;
-    access.replaceChildren(...moneyText(muted ? 'You’ve been muted in chat.' : current?.chatWagerLeft
-      ? money(current.chatWagerLeft) + ' in qualifying wagers left to unlock chat.' : ''));
+    access.hidden = !muted;
+    access.textContent = muted ? 'You’ve been muted in chat.' : '';
     if (!current) {
       rainAccess.textContent = 'Sign in to check eligibility.';
     } else {

@@ -28,7 +28,7 @@ function welcomeReward(account, wallet, epoch, pack, hold) {
   if (!account || welcomeAvailable(account, wallet, epoch)) {
     return {
       title: isVip(wallet) ? '6 VIP welcome packs' : '3 welcome packs', description: 'Each pack has a 90% chance to drop a lowest-value item. Free pack prizes require 5× qualifying wagers before withdrawal.',
-      pack, label: account ? 'View welcome packs' : 'Create account',
+      pack, label: account ? 'Claim welcome packs' : 'Create account',
       href: account ? packUrl(pack, 'welcome') : '/en/join', signup: !account
     };
   }
@@ -37,8 +37,10 @@ function welcomeReward(account, wallet, epoch, pack, hold) {
 
 function spotlight(reward, milestones) {
   if (!reward && !milestones) return '';
-  return `<section class="td-reward-spotlight" aria-labelledby="td-reward-spotlight-heading">
-    ${reward?.pack ? packArt(reward.pack, 'td-reward-spotlight-art', 58, 82, false) : ''}
+  return `<section class="td-reward-spotlight${reward?.pack ? ' td-welcome-banner' : ''}" aria-labelledby="td-reward-spotlight-heading">
+    ${reward?.pack ? `<div class="td-welcome-packs-art" aria-hidden="true">
+      ${Array.from({ length: 3 }, () => packArt(reward.pack, 'td-reward-spotlight-art', 95, 120, false)).join('')}
+    </div>` : ''}
     <div class="td-reward-spotlight-copy">
       <h2 id="td-reward-spotlight-heading">${escapeHTML(reward?.title || 'Unclaimed wagering bonuses')}</h2>
       ${reward ? `<p>${escapeHTML(reward.description)}</p>` : ''}
@@ -113,6 +115,7 @@ function rewardsPage(catalog, { account, wallet, epoch, now, claim, error, bonus
         ${account ? dailyShortcut(unlocked, hold, now) : '<a class="td-reward-button" href="#daily-packs">Explore daily packs <span aria-hidden="true">↓</span></a>'}
       </div>
     </header>
+    ${spotlight(reward, milestones)}
     <section class="td-rewards-progress" aria-label="Your rank progress">
       <div class="td-level-heading">${rank.level ? rankEmblem(rank, 'progress') : ''}<strong>${rank.name}</strong>
         ${account ? '<a href="/en/account">Your profile ↗</a>' : '<a href="/en/account" data-auth-open="signin">Sign in ↗</a>'}</div>
@@ -142,7 +145,6 @@ function rewardsPage(catalog, { account, wallet, epoch, now, claim, error, bonus
     </a>
     ${error ? `<p class="td-reward-message" role="alert">${escapeHTML(error)}</p>` : ''}
     ${bonus ? '<p class="td-reward-message" role="status">Your earned wagering bonuses were added to your balance.</p>' : ''}
-    ${spotlight(reward, milestones)}
     ${receipt ? `<section class="td-reward-result" aria-labelledby="td-reward-result-title">
       <div><h2 id="td-reward-result-title">Packs opened</h2><a href="/en/wallet">View wallet ↗</a></div>
       <ul>${receipt.items.map(item => `<li><img src="${escapeHTML(item.image || '/bolt.webp')}" alt="" width="64" height="64">

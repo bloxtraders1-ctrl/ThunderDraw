@@ -32,6 +32,29 @@ let port;
 let origin;
 let cookie;
 
+function verifyPackBalanceDisplay() {
+  const fields = [{ textContent: '0.00' }, { textContent: '0.00' }];
+  const events = [];
+  const result = { cashBalanceCents: 12345, balanceCents: 100, cashPayout: 500, borrowing: { payout: 500, percent: 20 } };
+  const document = {
+    getElementById: id => id === 'td-pack-context' ? { textContent: JSON.stringify({ packId: 3 }) } : null,
+    querySelectorAll: selector => selector === '[data-wallet-balance]' ? fields : [],
+    createElement() { assert.fail('A cash payout should not spawn a bottom notice.'); },
+  };
+  const window = { dispatchEvent: event => events.push(event) };
+  vm.runInNewContext(fs.readFileSync('product/pack-opening.js', 'utf8'), {
+    window, document, Intl, URLSearchParams, crypto: { randomUUID },
+    CustomEvent: class { constructor(type, { detail }) { Object.assign(this, { type, detail }); } },
+    fetch: async () => ({ ok: true, json: async () => result }),
+  });
+  return window.thunderDrawOpening.open().then(() => {
+    window.thunderDrawOpening.presentPayout();
+    assert.deepEqual(fields.map(field => field.textContent), ['123.45', '123.45']);
+    assert.equal(events[0].type, 'td:wallet-balance');
+    assert.equal(events[0].detail, 12345);
+  });
+}
+
 function verifyWalletPopup() {
   const handlers = new Map();
   const views = ['deposit', 'withdraw', 'history'].map(walletView => ({ dataset: { walletView } }));
@@ -188,6 +211,7 @@ async function verifyGoogleCallback() {
 }
 
 async function run() {
+  await verifyPackBalanceDisplay();
   const vip = require('./vip.cjs');
   const { vipPage } = require('./vip-page.cjs');
   const end = Date.UTC(2026, 11, 16);
@@ -650,7 +674,24 @@ async function run() {
     { balanceCents: 0, cashBalanceCents: 0, reservedCents: 0, hasApprovedDeposit: false });
   assert.equal((await checked('/api/keno?mode=demo&session=' + randomUUID(), { headers: newHeaders })).balanceCents, 100000);
   assert.equal((await checked('/api/account/wallet', { headers: newHeaders })).balanceCents, 0);
+  assert.equal((await send('/api/live-chat', { headers: newHeaders, body: { message: 'Hello before wagering' } })).status, 200);
+  const suggestion = { action: 'suggest-draft', 'boxs[0]': 3, num: 2, person_team: 0, mode: 0, fast: 0,
+    type: 0, finally: 0, commission: '10' };
+  const deniedSuggestion = await send('/api/live-chat', { headers: newHeaders, body: suggestion });
+  assert.equal(deniedSuggestion.status, 403);
+  assert.match(deniedSuggestion.json().message, /\$125 in the past 7 days/);
+  const qualifyingRoll = { action: 'roll', stake: 12500, target: 200, id: randomUUID() };
+  await checked('/api/limbo', { headers: await committed('limbo', operatorHeaders), body: qualifyingRoll });
+  const suggested = (await checked('/api/live-chat', { headers: operatorHeaders, body: suggestion })).suggestion;
+  const accepted = await checked('/api/live-chat', { headers: cashHeaders, body: { action: 'accept-battle', id: suggested.id,
+    commission: String(suggested.commission), stake: String(suggested.stake), borrow: '0' } });
+  assert.equal((await checked('/_local/battle/' + accepted.id, { headers: cashHeaders })).cashPlay, true);
+
   const promoAdmin = { cookie: reserveCashier };
+  const promoAdminHtml = await send('/Noope-admin?tab=promo-codes', { headers: promoAdmin });
+  assert.match(promoAdminHtml.text, /aria-current="page">Promo codes/);
+  assert.match(promoAdminHtml.text, /Create a promo code/);
+  assert.doesNotMatch((await send('/Noope-admin?tab=cashier', { headers: promoAdmin })).text, /Create a promo code/);
   const promoWallet = await send('/en/wallet?tab=promo', { headers: newHeaders });
   assert.match(promoWallet.text, /Deposit with bonus[\s\S]*?Promo Codes[\s\S]*?Claim code/);
   const checkPromo = code => send('/auth/promo-code', { headers: newHeaders, body: { code } });
@@ -734,11 +775,38 @@ async function run() {
   assert.match(blockedTipWithdrawal.json().message, /in qualifying wagers remains before withdrawal/);
   assert.match((await send('/en/wallet?tab=history', { headers: newHeaders })).text, /Tip received/);
   assert.match((await send('/en/wallet?tab=history', { headers: cashHeaders })).text, /Tip sent/);
+  const rewardLanding = await send('/en/raffles', { headers: newHeaders });
+  assert.match(rewardLanding.text, /td-rewards-hero[\s\S]*?<\/header>\s*<section class="td-reward-spotlight td-welcome-banner"[\s\S]*?Claim welcome packs[\s\S]*?td-rewards-progress/);
+  const openingHref = rewardLanding.text.match(/href="(\/en\/mystery-boxes\/\d+\?reward=welcome)"/)[1];
+  assert.doesNotMatch((await send(openingHref, { headers: newHeaders })).text.match(/id="td-pack-context">(.*?)<\/script>/)[1], /"demoOnly":true/);
+  const welcomeHeaders = { ...await committed('rewards', newHeaders), 'x-open-request': randomUUID() };
+  const welcomePost = { action: 'welcome', level: 1 };
+  const claimedWelcome = await checked('/api/account/rewards', { headers: welcomeHeaders, body: welcomePost });
+  assert.equal(claimedWelcome.items.length, 3);
+  assert.equal(claimedWelcome.cashBalanceCents, recipientAfterTip.balanceCents + claimedWelcome.cashPayout);
+  const welcomeRetry = await checked('/api/account/rewards', { headers: welcomeHeaders, body: welcomePost });
+  assert.equal(welcomeRetry.replayed, true);
+  assert.deepEqual(welcomeRetry.items, claimedWelcome.items);
+  assert.equal((await send('/api/account/rewards', {
+    headers: { ...newHeaders, 'x-open-request': randomUUID() }, body: welcomePost,
+  })).status, 409);
+  const afterWelcome = await checked('/api/account/wallet', { headers: newHeaders });
+  assert.equal(afterWelcome.bonusRemaining, recipientAfterTip.bonusRemaining + claimedWelcome.cashPayout * 5);
+  assert.deepEqual((await checked('/api/fairness/latest?game=rewards&reward=welcome', { headers: newHeaders })).items, claimedWelcome.items);
+  const suggestionPlayerBefore = await cashBalance();
+  const suggestionCallerBefore = (await checked('/api/account/wallet', { headers: operatorHeaders })).cashBalanceCents;
+  const suggestionResult = await checked('/_local/battle/' + accepted.id, { headers: cashHeaders, body: {} });
+  const expectedCallerFee = Math.floor(Math.max(0, suggestionResult.result.payouts[0] - suggested.stake) * 0.1);
+  assert.equal(suggestionResult.commissionPaid, expectedCallerFee);
+  assert.equal(suggestionResult.balanceCents,
+    suggestionPlayerBefore - suggested.stake + suggestionResult.result.payouts[0] - expectedCallerFee);
+  assert.equal((await checked('/api/account/wallet', { headers: operatorHeaders })).cashBalanceCents,
+    suggestionCallerBefore + expectedCallerFee);
   await stop();
   const played = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
   try {
-    assert.equal(played.balance(creator.id).available, cleared.cashBalanceCents - 2000);
-    assert.equal(played.bonusRemaining(newId), recipientAfterTip.bonusRemaining);
+    assert.equal(played.balance(creator.id).available, suggestionResult.balanceCents);
+    assert.equal(played.bonusRemaining(newId), afterWelcome.bonusRemaining);
     assert.equal(played.bonusRemaining(creator.id), 0);
     assert.equal([creator.id, reserveId, newId, gameReserveAccount]
       .reduce((sum, id) => sum + played.balance(id).available, 0), 100011500);

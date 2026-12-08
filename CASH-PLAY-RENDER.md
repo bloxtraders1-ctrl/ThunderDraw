@@ -34,7 +34,7 @@ The configured reserve operator can review their own requests when it is also si
 
 The VIP deposit threshold is $750 through 15 December 2026 UTC and returns to $1,500 at 00:00 UTC on 16 December. Existing VIP memberships stay active. The wager bounty ladder also includes a $250 bounty for $50,000 of qualifying wagers and a $500 bounty for $100,000.
 
-Open **Admin → Cashier → Promo codes** to create a code. Enter its cash reward per player, optionally cap total claims, and choose whether an approved deposit within the past seven days is required. Players enter the code under **Wallet → Deposit → Promo Codes**, below Deposit with bonus. A code is redeemable once per account. Claims are funded from the game reserve and carry the site's 5× reward wagering rule.
+Open **Admin → Promo codes** to create a code. Enter its cash reward per player, optionally cap total claims, and choose whether an approved deposit within the past seven days is required. Players enter the code under **Wallet → Deposit → Promo Codes**, below Deposit with bonus. A code is redeemable once per account. Claims are funded from the game reserve and carry the site's 5× reward wagering rule.
 
 ## Domain cutover
 

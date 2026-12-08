@@ -328,7 +328,10 @@
   function refresh(event) {
     const funded = document.querySelector('[data-playable-balance]');
     const hasBalance = Number.isSafeInteger(event.detail);
-    if (!funded && hasBalance) markBalance(event.detail);
+    if (hasBalance) {
+      ++update;
+      markBalance(event.detail);
+    }
     if (!hasBalance || funded || document.querySelector('dialog[open] [data-wallet-view="withdraw"]:not([hidden]), .td-wallet-page [data-wallet-view="withdraw"]:not([hidden])')) void readWallet();
   }
   for (const eventName of ['td:game-balance', 'td:wallet-balance']) window.addEventListener(eventName, refresh);

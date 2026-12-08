@@ -290,3 +290,27 @@
 .td-daily-shortcut [hidden] { display: none; }
 .td-next-rank { display: inline-flex; align-items: center; gap: 6px; }
 .td-next-rank .td-rank-emblem { width: 28px; height: 28px; }
+
+.td-rewards .td-welcome-banner {
+  min-height: 142px;
+  padding: 18px clamp(14px, 3.5vw, 32px);
+  border-color: #432f70;
+  background: radial-gradient(ellipse at 8% 85%, #332956, transparent 58%), linear-gradient(110deg, #222340, #122335 75%);
+}
+.td-welcome-banner h2 { font-size: clamp(22px, 3vw, 32px); color: #f4eeff; }
+.td-welcome-packs-art { display: flex; align-items: center; justify-content: center; padding-inline: 13px; }
+.td-welcome-packs-art .td-reward-spotlight-art {
+  width: clamp(38px, 7vw, 72px);
+  height: clamp(52px, 9vw, 99px);
+  background: transparent;
+  object-fit: contain;
+  margin-inline: -8px;
+  filter: drop-shadow(0 8px 8px #100921a6);
+}
+.td-welcome-packs-art img:first-child { transform: rotate(-14deg); }
+.td-welcome-packs-art img:nth-child(2) { position: relative; z-index: 1; transform: translateY(-4px); }
+.td-welcome-packs-art img:last-child { transform: rotate(14deg); }
+@media (max-width: 520px) {
+  .td-rewards .td-welcome-banner { gap: 12px; }
+  .td-welcome-banner .td-reward-button { margin-inline-start: auto; }
+}

@@ -162,7 +162,7 @@ function userDetail(account, actor) {
         <h3>Manual bounty credit</h3>${hidden('operation', 'vip-bounty')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
         <label>Amount (USD)<input name="bounty" type="number" min=".01" max="10000" step=".01" required></label>
         <button class="td-admin-secondary">Credit wager bounty</button>
-      </form>` : '<p>VIP eligibility requires a single approved deposit of $1,500 or more.</p>'}
+      </form>` : `<p>VIP eligibility requires a single approved deposit of ${dollars(vip.minimumVipDeposit())} or more.</p>`}
     </div>
   </section>`;
 }
@@ -323,14 +323,14 @@ function streamerQueue(entries, member, now) {
     <section class="td-admin-section"><h2>Cashout and leaderboard review</h2>${reviews.join('') || '<p>No streamer requests to review.</p>'}</section>`;
 }
 
-function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue }) {
+function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue, promoCodes }) {
   const entries = [...accounts].sort((a, b) => b.createdAt - a.createdAt);
   const deposits = entries.flatMap(account => (account.wallet.depositClaims || []).map(claim => ({ ...claim, account })));
   const withdrawals = entries.flatMap(account => (account.wallet.cartTransactions || [])
     .filter(transaction => transaction.action === 'withdraw').map(transaction => ({ ...transaction, account })));
   const now = Date.now();
   const flags = reviewFlags(entries, now);
-  const tabs = { overview: 'Overview', cashier: 'Cashier', users: 'Users', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
+  const tabs = { overview: 'Overview', cashier: 'Cashier', 'promo-codes': 'Promo codes', users: 'Users', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
     flags: 'Flags', race: 'Races', activity: 'Admin Activity' };
   const tab = Object.hasOwn(tabs, params.get('tab')) ? params.get('tab') : 'overview';
   const counters = {
@@ -352,6 +352,7 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
     case 'flags': content = flagsPage(flags, params.get('kind')); break;
     case 'race': content = racePage(entries, raceJournal, { ...race, week: params.get('week'), now: Date.now(), admin: adminRoute }); break;
     case 'activity': content = auditPage(entries); break;
+    case 'promo-codes': content = promoCodes; break;
     case 'cashier': content = cashQueue?.html ?? cashierPage(deposits, withdrawals, params.get('queue')); break;
     default: content = `<section class="td-admin-section"><h2>Overview</h2><div class="td-admin-overview">
       ${[['cashier', 'Cashier reviews', counters.cashier], ['streamers', 'Streamer reviews', counters.streamers],

@@ -51,14 +51,15 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
   function matchesQuote(current, saved) {
     return current.stake === saved.stake && current.lineup.every((item, index) => item.cents === saved.lineup[index]?.cents);
   }
-  function accept(suggestion, callerId, ownerId, id) {
+  function accept(suggestion, callerId, ownerId, id, cashPlay = false) {
     const existing = find(id);
     if (existing) return existing;
     const current = quote(suggestion.settings);
     if (!matchesQuote(current, suggestion)) return { error: 'Pack prices changed. Ask for a new suggestion.' };
     const { caller, commission, stake, lineup } = suggestion;
-    return save(prepareRoom(current.settings, lineup.map(item => item.name), ownerId, { callerId, caller, commission, stake, lineup }, id,
-      suggestion.borrow ?? 0));
+    const room = prepareRoom(current.settings, lineup.map(item => item.name), ownerId, { callerId, caller, commission, stake, lineup }, id,
+      suggestion.borrow ?? 0);
+    return save(cashPlay ? { ...room, cashPlay: true } : room);
   }
   function draft(body, requestedMode) {
     const params = new URLSearchParams(body);

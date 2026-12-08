@@ -169,3 +169,29 @@
 }
 .td-admin-creator-terms legend { padding-inline: 7px; color: #a6def1; font-weight: 700; }
 .td-admin-creator-terms fieldset p { margin-top: 11px; }
+
+.td-admin-promos { display: grid; gap: 14px; }
+.td-admin-promos :is(h2, h3, h4) { margin: 0; }
+.td-admin-promos .td-admin-record {
+  padding: 16px;
+  border: 1px solid #3b4e5c;
+  border-radius: 8px;
+  background: #19242d;
+}
+.td-admin-promo-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 182px), 1fr));
+  gap: 14px;
+  margin-top: 12px;
+}
+.td-admin-promo-form label { display: grid; gap: 6px; align-content: start; }
+.td-admin-promo-form label input { min-width: 0; }
+.td-admin-promo-form .td-admin-promo-check {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: start;
+  gap: 9px;
+}
+.td-admin-promo-form button { grid-column: 1 / -1; justify-self: start; }
+.td-admin-promo-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.td-admin-promo-row h4 { overflow-wrap: anywhere; }

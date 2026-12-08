@@ -109,23 +109,22 @@
       ? await request('/api/account/rewards', headers, new URLSearchParams({ action: state.reward, level: state.level }))
       : await request('/api/packs/' + state.packId + '/open?' + query, headers);
     receipt = '';
-    lastPayout = result.borrowing || Number.isSafeInteger(result.cashPayout) ? result : null;
-    if (Number.isSafeInteger(result.balanceCents)) {
-      window.dispatchEvent(new CustomEvent('td:game-balance', { detail: result.balanceCents }));
+    lastPayout = result.practice || result.streamerBalance || result.promoPayout ? result : null;
+    const cents = result.cashBalanceCents ?? result.balanceCents;
+    if (Number.isSafeInteger(cents)) {
+      for (const balance of document.querySelectorAll('[data-wallet-balance]')) {
+        balance.textContent = money.format(cents / 100).slice(1);
+      }
+      window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: cents }));
     }
     return (state.reward ? result.items : [result]).map(tdDrop => ({ tdDrop }));
   }
 
   function presentPayout() {
     if (!lastPayout) return;
-    const { practice, streamerBalance, cashPayout, promoPayout, borrowing } = lastPayout;
+    const { practice, streamerBalance, cashPayout, promoPayout } = lastPayout;
     lastPayout = null;
-    if (borrowing) {
-      notice(money.format(borrowing.payout / 100) + ' credited to your balance · ' + borrowing.percent + '% borrowed');
-      return;
-    }
     const cash = money.format(cashPayout / 100);
-    if (!practice && !streamerBalance && !promoPayout) { notice(cash + ' credited to your balance'); return; }
     const credit = money.format(promoPayout / 100);
     notice(streamerBalance ? credit + ' added to streamer balance' : practice ? credit + ' in play credit' : cash + ' cash · ' + credit + ' play credit');
   }
