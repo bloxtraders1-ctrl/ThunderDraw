@@ -37,7 +37,7 @@ function saveStreamerTerms(wallet, fields, actor, now, stats) {
     minimumMinutes: bounded(fields.get('minimumMinutes'), 0, 720),
     withdrawPercent: fields.has('withdrawPercent') ? bounded(fields.get('withdrawPercent'), 0, 100) : current.withdrawPercent,
     withdrawCapCents: fields.has('withdrawCap') ? parseDollars(fields.get('withdrawCap')) : current.withdrawCapCents,
-    cashoutCapCents: current.cashoutCapCents,
+    cashoutCapCents: fields.has('cashoutCap') ? parseDollars(fields.get('cashoutCap')) : current.cashoutCapCents,
     campaignCapCents: parseDollars(fields.get('campaignCap')),
     platformShare: bounded(fields.get('platformShare'), 0, 100),
     commission: bounded(fields.get('commission'), 0, 100)
@@ -143,7 +143,8 @@ function requestCashout(streamer, terms, now) {
   if (!session?.boost || session.cashout || (streamer.cashouts || []).some(entry => entry.status === 'pending')) {
     return fault('This session cannot request a cashout right now.');
   }
-  const cents = Math.min(terms.cashoutCapCents, session.playCents - session.boost);
+  const cap = terms.cashoutCapCents > 0 ? terms.cashoutCapCents : Number.MAX_SAFE_INTEGER;
+  const cents = Math.min(cap, session.playCents - session.boost);
   if (cents <= 0) return fault('There are no eligible play-credit profits to request.');
   const id = randomUUID();
   session.playCents -= cents;
@@ -246,7 +247,6 @@ function rankedReferrals(referrals, campaign, now) {
   }).filter(row => row.wagerCents > 0).sort((a, b) => b.wagerCents - a.wagerCents || a.id.localeCompare(b.id))
     .map((row, index) => ({ ...row, rank: index + 1, prizeCents: useWindow ? campaign.prizes[index] || 0 : 0 }));
   if (!saved) return ranked;
-  // Older settlements saved only the paid places. Keep those results and fill the remaining display ranks.
   const paidIds = new Set(saved.map(row => row.id));
   const remaining = ranked.filter(row => !paidIds.has(row.id)).slice(0, creatorBoardSize - saved.length);
   return saved.concat(remaining.map((row, index) => ({ ...row, rank: saved.length + index + 1, prizeCents: 0 })));

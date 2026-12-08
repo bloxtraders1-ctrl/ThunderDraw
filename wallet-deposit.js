@@ -13,12 +13,23 @@ const currencies = {
   XRP: ['XRP Ledger'],
 };
 
-// Server-side configuration for a future cashier. Staging publishes no receiving addresses.
+const envAddress = name => (process.env[name] || '').trim() || undefined;
+
+// Receiving addresses come from Render environment variables. No addresses in git.
 const depositAddresses = {
-  SOL: { Solana: '5XHWPX6c8w8vmQCbB5DG2uAP1zSBvbc61mpp9cPeXFTs' },
-  USDT: { 'TRON (TRC20)': 'TVyTHDcWJixhiLYGsJesgyekyL11NQa1hJ' },
-  USDC: { 'Ethereum (ERC20)': '0xdB6E6f52cf4cf318f304B11712d93505607C98F6' },
-  LTC: { Litecoin: 'LVg2dTbZV5fsTVAQV1mGZXq62eBgQfaWNL' },
+  USDT: {
+    'TRON (TRC20)': envAddress('DEPOSIT_USDT_TRC20_ADDRESS'),
+    'Ethereum (ERC20)': envAddress('DEPOSIT_USDT_ERC20_ADDRESS'),
+    'BSC (BEP20)': envAddress('DEPOSIT_USDT_BEP20_ADDRESS'),
+  },
+  ETH: { Ethereum: envAddress('DEPOSIT_ETH_ADDRESS') },
+  BTC: { Bitcoin: envAddress('DEPOSIT_BTC_ADDRESS') },
+  TRX: { TRON: envAddress('DEPOSIT_TRX_ADDRESS') },
+  BNB: { 'BNB Smart Chain': envAddress('DEPOSIT_BNB_ADDRESS') },
+  SOL: { Solana: envAddress('DEPOSIT_SOL_ADDRESS') },
+  LTC: { Litecoin: envAddress('DEPOSIT_LTC_ADDRESS') },
+  DOGE: { Dogecoin: envAddress('DEPOSIT_DOGE_ADDRESS') },
+  XRP: { 'XRP Ledger': envAddress('DEPOSIT_XRP_ADDRESS') },
 };
 
 const chainKeys = {
