@@ -1091,7 +1091,7 @@ const server = http.createServer(async (req,res) => {
         html = html.replace('</head>', '<link rel="stylesheet" href="/_local/arena.css"><script type="application/json" id="td-lobby-modes">' +
           JSON.stringify(battleModes).replace(/</g, '\\u003c') + '</script></head>');
       }
-      if (!html.includes('data-td-room')) html=html.replace('</head>', '<script defer src="/_local/native.js"></script><link rel="stylesheet" href="/_local/pack-motion.css"><script defer src="/_local/pack-motion.js"></script><link rel="icon" href="/bolt.webp"><style>img[data-td-pack]{object-fit:contain!important;background:#21272c;border-radius:6px}nav a:has(img[data-td-brand]){flex-shrink:0}nav img[data-td-brand]{width:110px!important;min-width:110px;height:29px!important;object-fit:contain!important}[data-testid=mystery-box-list-card] img{padding:4px 3px 22px;object-fit:contain!important}img.item-image[src*=\"/_local/vouchers/\"]{padding-inline:3px}div:has(>[data-testid=live-drop-opener-avatar])>img[src*=\"/_local/vouchers/\"]{width:min(132px,100%)}</style></head>');
+      if (!html.includes('data-td-room') || route === '/en' || route === '/en/') html=html.replace('</head>', '<script defer src="/_local/native.js"></script><link rel="stylesheet" href="/_local/pack-motion.css"><script defer src="/_local/pack-motion.js"></script><link rel="icon" href="/bolt.webp"><style>img[data-td-pack]{object-fit:contain!important;background:#21272c;border-radius:6px}nav a:has(img[data-td-brand]){flex-shrink:0}nav img[data-td-brand]{width:110px!important;min-width:110px;height:29px!important;object-fit:contain!important}[data-testid=mystery-box-list-card] img{padding:4px 3px 22px;object-fit:contain!important}img.item-image[src*=\"/_local/vouchers/\"]{padding-inline:3px}div:has(>[data-testid=live-drop-opener-avatar])>img[src*=\"/_local/vouchers/\"]{width:min(132px,100%)}</style></head>');
       if (route?.startsWith('/en/') || route === '/en' || route?.startsWith(creatorRacePrefix)) {
         const localPage = html.includes('<html lang="en" data-td-room');
         const residentLayout = !localPage && html.includes('id="overlay"');
@@ -2536,7 +2536,7 @@ server.on('listening', () => {
   } else if (resetRequested) {
     console.log('The activity reset has already been applied.');
   }
-  local = 'http://' + host + ':' + server.address().port;
+  local = process.env.THUNDERDRAW_PUBLIC_ORIGIN || (process.env.RENDER_EXTERNAL_URL ? process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '') : 'http://' + host + ':' + server.address().port);
   const start = local + '/en';
   console.log('Server running on port ' + server.address().port);
   console.log(start);
