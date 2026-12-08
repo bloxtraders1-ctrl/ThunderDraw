@@ -16,7 +16,7 @@ const notices = {
 const methods = addresses => Object.entries(addresses).flatMap(([asset, networks]) =>
   Object.entries(networks).map(([network, address]) => ({ asset, network, address })));
 
-function cashWalletPage(balance, history, addresses, securityWallet, status, error) {
+function cashWalletPage(balance, history, addresses, securityWallet, status, error, cashPlayEnabled = false) {
   if (!balance) return '<main class="td-profile-page"><section class="td-profile-card"><h1>Cash wallet</h1><p>Cash wallet is currently unavailable.</p></section></main>';
   const depositForms = methods(addresses).map(({ asset, network, address }) => `
     <details><summary>${text(asset)} · ${text(network)}</summary>
@@ -36,7 +36,7 @@ function cashWalletPage(balance, history, addresses, securityWallet, status, err
     ${row.reference ? `<code class="td-setup-key">${text(row.reference)}</code>` : ''}</li>`).join('');
   return `<main class="td-profile-page"><section class="td-profile-card">
     <h1>Cash wallet</h1><p>Available ${money(balance.available)} · Pending withdrawals ${money(balance.reserved)}</p>
-    <p>Cash play is currently unavailable.</p>
+    <p>${cashPlayEnabled ? 'Cash play is available in Limbo and Mystery Boxes.' : 'Cash play is currently unavailable.'}</p>
     ${error ? `<p role="alert">${text(error)}</p>` : Object.hasOwn(notices, status) ? `<p role="status">${notices[status]}</p>` : ''}
   </section>
   <section class="td-profile-card td-security-card td-auth-pane"><h2>Deposit</h2>

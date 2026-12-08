@@ -21,6 +21,7 @@ const env = {
   ...process.env, NODE_ENV: 'production', RENDER: 'true',
   RENDER_EXTERNAL_URL: 'https://' + renderHost,
   THUNDERDRAW_DATA_DIR: dataDirectory,
+  THUNDERDRAW_CASH_PLAY_ENABLED: '0',
   THUNDERDRAW_RESET_ACTIVITY: '0', ENABLE_REAL_MONEY: 'true',
   ENABLE_CRYPTO_DEPOSITS: 'true', ENABLE_WITHDRAWALS: 'true', ENABLE_CREATOR_CASHOUTS: 'true', ENABLE_MANUAL_CASHIER: 'true',
   THUNDERDRAW_GOOGLE_CLIENT_ID: googleClientId, THUNDERDRAW_GOOGLE_CLIENT_SECRET: randomUUID(),
@@ -404,10 +405,63 @@ async function run() {
   try {
     assert.equal(restored.manualHistory(creator.id).find(row => row.id === secondWithdrawal).status, 'sent');
     assert.equal(restored.balance(creator.id).available, 0);
+    for (const [account, cents, digit] of [[fixture.id, 100000000, 'c'], [creator.id, 10000, 'd']]) {
+      const id = randomUUID();
+      restored.submitManual({ id, account, cents, kind: 'deposit', asset: form.currency, network: form.network,
+        address: form.receivingAddress, reference: '0x' + digit.repeat(64) });
+      restored.decideManual({ id, actor: 'e'.repeat(64), operation: 'approve' });
+    }
   } finally { restored.close(); }
   console.log('PASS manual cashier HTTP: pending claims, authorized one-click approval, replay protection, isolated cash, payout reservation and release, and disk persistence.');
 
-  console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, cash-only Wallet, isolated game demos, restart persistence, administrator MFA and authorization, live chat, and blocked cashier.');
+  env.THUNDERDRAW_CASH_PLAY_ENABLED = '1';
+  env.THUNDERDRAW_CASH_TREASURY_ID = fixture.id;
+  await start(customOrigin);
+  const cashLogin = await send('/auth/signin', { headers: { cookie: '' },
+    body: { email: 'recipient@example.invalid', password: recipientPassword } });
+  const cashHeaders = { cookie: cashLogin.headers['set-cookie'].find(line => line.startsWith('__Host-td_session=')).split(';')[0] };
+  const cashBalance = async () => (await send('/api/account/wallet', { headers: cashHeaders })).json().cashBalanceCents;
+  const committed = async game => {
+    const response = await send('/api/fairness/commit?game=' + game, { headers: cashHeaders, body: {} });
+    assert.equal(response.status, 200, response.text);
+    return { ...cashHeaders, 'x-td-fair-commitment': response.json().id, 'x-td-client-seed': 'fixture-seed' };
+  };
+  const testRoll = { action: 'roll', stake: '100', target: '200', id: randomUUID() };
+  assert.equal((await send('/healthz')).json().cashPlayEnabled, true);
+  assert.doesNotMatch((await send('/en/limbo', { headers: cashHeaders })).text, /<html data-td-demo-only/);
+  assert.equal((await send('/api/towers', { headers: cashHeaders })).status, 403);
+  assert.equal((await send('/api/limbo', { headers: cashHeaders, body: testRoll })).status, 409);
+  assert.equal(await cashBalance(), 10000);
+  const rolled = await send('/api/limbo', { headers: await committed('limbo'), body: testRoll });
+  assert.equal(rolled.status, 200, rolled.text);
+  const cashRound = rolled.json();
+  assert.equal(cashRound.fairness.precommitted, true);
+  assert.equal(cashRound.cashBalanceCents, 9900 + cashRound.round.payoutCents);
+  const retry = await send('/api/limbo', { headers: cashHeaders, body: testRoll });
+  assert.equal(retry.json().replayed, true);
+  assert.equal(await cashBalance(), cashRound.cashBalanceCents);
+  const openHeaders = { ...await committed('packs'), 'x-open-request': randomUUID() };
+  const opened = await send('/api/packs/3/open?borrow=20', { headers: openHeaders, body: {} });
+  assert.equal(opened.status, 200, opened.text);
+  const drop = opened.json();
+  assert.equal(drop.fairness.precommitted, true);
+  assert.equal(drop.cashPayout, Math.floor(drop.cents * 80 / 100));
+  assert.equal(drop.cashBalanceCents, cashRound.cashBalanceCents - drop.borrowing.stake + drop.cashPayout);
+  const packRetry = await send('/api/packs/3/open?borrow=20', { headers: openHeaders, body: {} });
+  assert.equal(packRetry.json().replayed, true);
+  assert.equal((await send('/api/packs/3/open?borrow=30', { headers: openHeaders, body: {} })).status, 409);
+  assert.equal((await send('/api/packs/3/open?preview=1', { headers: cashHeaders, body: {} })).json().previewOnly, true);
+  const demoRoll = await send('/api/limbo?mode=demo&session=' + randomUUID(), { headers: cashHeaders, body: testRoll });
+  assert.equal(demoRoll.status, 200, demoRoll.text);
+  assert.equal(await cashBalance(), drop.cashBalanceCents);
+  await stop();
+  const played = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
+  try {
+    assert.equal(played.balance(creator.id).available, drop.cashBalanceCents);
+    assert.equal(played.balance(creator.id).available + played.balance(fixture.id).available, 100010000);
+  } finally { played.close(); }
+  console.log('PASS hosted cash play: precommitted Limbo and pack Borrow, idempotent retries, isolated demos, conserved cash, and persisted settlement.');
+  console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, cash-only Wallet, isolated game demos, restart persistence, administrator MFA and authorization, and live chat.');
 }
 
 run().catch(error => {

@@ -83,6 +83,20 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       CHECK(available_delta + reserved_delta + external_delta = 0),
       UNIQUE(order_id, event)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_plays (
+      account TEXT NOT NULL,
+      id TEXT NOT NULL,
+      game TEXT NOT NULL CHECK(game IN ('limbo','packs')),
+      treasury TEXT NOT NULL,
+      stake INTEGER NOT NULL CHECK(stake > 0),
+      payout INTEGER NOT NULL CHECK(payout >= 0 AND payout <= max_payout),
+      max_payout INTEGER NOT NULL CHECK(max_payout >= 0),
+      signature TEXT NOT NULL,
+      result TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(account, id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cash_plays_history ON cash_plays(account, game, created_at);
     CREATE TABLE IF NOT EXISTS cash_journal (
       sequence INTEGER PRIMARY KEY,
       order_id TEXT NOT NULL REFERENCES cash_orders(id),
@@ -127,6 +141,13 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   const closeManual = db.prepare('UPDATE cash_manual SET status = ?, reference = ?, chain_key = ?, actor = ?, decided_at = ? WHERE id = ?');
   const manualJournal = db.prepare(`INSERT INTO cash_manual_journal
     (order_id,account,event,available_delta,reserved_delta,external_delta,created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+
+  const getPlay = db.prepare('SELECT * FROM cash_plays WHERE account = ? AND id = ?');
+  const listPlays = db.prepare('SELECT result, created_at FROM cash_plays WHERE account = ? AND game = ? ORDER BY created_at DESC, rowid DESC LIMIT 12');
+  const dailyPlays = db.prepare('SELECT stake FROM cash_plays WHERE account = ? AND created_at >= ?');
+  const addPlay = db.prepare(`INSERT INTO cash_plays
+    (account, id, game, treasury, stake, payout, max_payout, signature, result, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 
   function atomic(update) {
     db.exec('BEGIN IMMEDIATE');
@@ -283,9 +304,51 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     });
   }
 
+  function playInstant({ account, treasury, id, game, stake, maxPayout, signature, maxStake, dailyStake }, draw) {
+    ensure(account !== treasury, 'The game reserve account cannot place cash stakes.');
+    ensure(typeof id === 'string' && orderPattern.test(id), 'A valid cash play ID is required.');
+    ensure(['limbo', 'packs'].includes(game), 'Cash play is unavailable for this game.');
+    ensure(Number.isSafeInteger(stake) && stake > 0 && Number.isSafeInteger(maxPayout) && maxPayout >= 0,
+      'Invalid stake or payout.');
+    ensure(typeof signature === 'string' && signature.length <= 1024, 'Invalid cash play settings.');
+    return atomic(() => {
+      const funds = balance(account);
+      const previous = getPlay.get(account, id);
+      if (previous) {
+        ensure(previous.game === game && previous.signature === signature, 'This play ID was already used.');
+        return { ...JSON.parse(previous.result), balanceCents: funds.available, replayed: true };
+      }
+      const reserve = balance(treasury);
+      ensure(maxStake == null || stake <= maxStake, 'The stake is above your account limit.');
+      const date = now();
+      if (dailyStake != null) {
+        const start = Math.floor(date / 86400000) * 86400000;
+        const total = dailyPlays.all(account, start).reduce((sum, play) => sum + BigInt(play.stake), BigInt(stake));
+        ensure(total <= BigInt(dailyStake), 'This play would exceed your daily stake limit.');
+      }
+      ensure(funds.available >= stake, 'Insufficient available cash.');
+      const availableAfterStake = funds.available - stake;
+      const treasuryAfterStake = reserve.available + stake;
+      ensure(Number.isSafeInteger(treasuryAfterStake) && treasuryAfterStake >= maxPayout,
+        'The game reserve cannot cover the maximum payout for this stake.');
+      ensure(Number.isSafeInteger(availableAfterStake + maxPayout), 'The maximum payout would exceed the wallet limit.');
+      // All balance and liability checks occur before drawing an outcome.
+      const { result, payout } = draw(date);
+      ensure(Number.isSafeInteger(payout) && payout >= 0 && payout <= maxPayout, 'Invalid payout.');
+      const playerAfter = availableAfterStake + payout;
+      writeBalance.run(account, playerAfter, funds.reserved);
+      writeBalance.run(treasury, treasuryAfterStake - payout, reserve.reserved);
+      addPlay.run(account, id, game, treasury, stake, payout, maxPayout, signature, JSON.stringify(result), date);
+      return { ...result, balanceCents: playerAfter };
+    });
+  }
+
   return { issue, confirm, cancel, balance, order: id => selectOrder.get(id),
     submitManual, decideManual, manualHistory: account => listManual.all(account),
-    pendingManual: () => manualQueue.all(), close: () => db.close() };
+    pendingManual: () => manualQueue.all(), playInstant,
+    gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
+      ...JSON.parse(row.result), date: row.created_at,
+    })), close: () => db.close() };
 }
 
 module.exports = { openCashLedger, CashLedgerError };

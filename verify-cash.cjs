@@ -161,6 +161,27 @@ async function ledger() {
     assert.equal(book.balance(account).available, 1500);
     assert.equal(book.balance(account).reserved, 0);
     assert.equal(book.order(cashout.id).status, 'confirmed');
+    const reserveDeposit = randomUUID();
+    const operator = 'c'.repeat(64);
+    book.submitManual({ id: reserveDeposit, account: other, kind: 'deposit', asset: 'USDC',
+      network: 'Ethereum (ERC20)', address: ethDestination, reference: '0x' + '3'.repeat(64), cents: 4000 });
+    book.decideManual({ id: reserveDeposit, actor: operator, operation: 'approve' });
+    const play = { account, treasury: other, id: randomUUID(), game: 'limbo',
+      stake: 100, maxPayout: 200, signature: 'fixture' };
+    const shouldNotDraw = () => assert.fail('Rejected or replayed action drew a result');
+    assert.throws(() => book.playInstant({ ...play, maxPayout: 4101 }, shouldNotDraw), /maximum payout/);
+    assert.throws(() => book.playInstant({ ...play, dailyStake: 0 }, shouldNotDraw), /daily stake limit/);
+    assert.throws(() => book.playInstant({ ...play, treasury: operator }, shouldNotDraw), /maximum payout/);
+    assert.throws(() => book.playInstant(play, () => { throw new Error('interrupted'); }), /interrupted/);
+    assert.equal(book.balance(account).available, 1500);
+    assert.equal(book.balance(other).available, 4000);
+    assert.deepEqual(book.playInstant(play, () => ({ payout: 200, result: { outcome: 'win' } })),
+      { outcome: 'win', balanceCents: 1600 });
+    assert.deepEqual(book.playInstant(play, shouldNotDraw),
+      { outcome: 'win', balanceCents: 1600, replayed: true });
+    assert.throws(() => book.playInstant({ ...play, signature: 'different' }, shouldNotDraw), /already used/);
+    assert.equal(book.balance(other).available, 3900);
+    assert.equal(book.gameHistory(account, 'limbo').length, 1);
   } finally {
     book.close();
     fs.rmSync(directory, { recursive: true, force: true });
