@@ -778,7 +778,11 @@
     sendTip.type = 'submit';
     const controls = element('div', 'td-player-tip-controls');
     controls.append(amountField, sendTip);
-    tipForm.append(label, controls);
+    const privacyLabel = element('label', 'td-player-tip-privacy');
+    const hideTip = element('input', '');
+    hideTip.type = 'checkbox';
+    privacyLabel.append(hideTip, document.createTextNode('Hide tip from chat'));
+    tipForm.append(label, controls, privacyLabel);
     tipButton.setAttribute('aria-controls', tipForm.id);
     tipButton.setAttribute('aria-expanded', 'false');
     function showTipForm(open) {
@@ -809,7 +813,7 @@
       amountField.readOnly = true;
       feedback.textContent = 'Sending tip…';
       try {
-        const { tipped } = await post(request);
+        const { tipped } = await post({ ...request, hideTip: hideTip.checked ? '1' : '0' });
         feedback.replaceChildren(...moneyText(money(tipped) + ' sent to ' + profile.name + '.'));
         showTipForm(false);
         amountField.value = '';

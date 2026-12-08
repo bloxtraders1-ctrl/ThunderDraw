@@ -239,7 +239,7 @@ function rankedReferrals(referrals, campaign, now) {
   const saved = campaign?.standings;
   if (saved && (campaign.standingsComplete || saved.length >= creatorBoardSize)) return saved;
   const useWindow = Boolean(campaign?.startsAt);
-  const ranked = referrals.map(member => {
+  const ranked = referrals.filter(member => member.raceEligible !== false).map(member => {
     const wagerCents = useWindow ? (member.events || []).reduce((sum, event) =>
       event.date >= campaign.startsAt && event.date < Math.min(campaign.endsAt, now + 1) ? sum + event.cents : sum, 0)
       : member.staked;

@@ -802,7 +802,7 @@ dialog.td-player-dialog .td-player-body { padding-block: 20px; }
 .td-player-tip-form { margin: 0 0 16px; }
 .td-player-tip-form label { display: block; margin-bottom: 4px; color: var(--chat-secondary); font-size: 12px; }
 .td-player-tip-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.td-player-tip-form input {
+.td-player-tip-form input:not([type="checkbox"]) {
   box-sizing: border-box;
   min-width: 0;
   padding: 8px;
@@ -813,6 +813,8 @@ dialog.td-player-dialog .td-player-body { padding-block: 20px; }
   font: inherit;
   font-size: 16px;
 }
+.td-player-tip-form .td-player-tip-privacy { display: flex; align-items: center; gap: 8px; margin-top: 9px; }
+.td-player-tip-privacy input { accent-color: var(--chat-accent); }
 .td-player-footer .td-chat-proposal-status { margin-top: 8px; }
 .td-player-footer .td-chat-proposal-status:empty { display: none; }
 .td-player-moderation { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--chat-secondary); font-size: 13px; }

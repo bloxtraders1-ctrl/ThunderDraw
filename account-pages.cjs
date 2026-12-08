@@ -265,7 +265,7 @@ function activityPage(wallet) {
   </section>`;
 }
 
-function recordsPage(route, wallet, rooms, collected) {
+function recordsPage(route, wallet, rooms, collected, accountId) {
   const round = (record, name) => [name, '$' + credits(record.stakeCents || 0) + ' staked',
     '$' + credits(record.payoutCents || 0) + ' returned', record.date];
   const gameNames = { limbo: 'Limbo', blackjack: 'Blackjack', mines: 'Mines', keno: 'Keno', towers: 'Towers' };
@@ -275,7 +275,7 @@ function recordsPage(route, wallet, rooms, collected) {
     '/en/account/unboxing': ['Unboxing history', 'Cash payouts from packs and free rewards.', collected
       .filter(item => item.pack !== 'Item Upgrader').map(item => [item.name, item.pack || 'Pack', '$' + credits(item.cents), item.date])],
     '/en/account/battles': ['Battle history', 'Recent completed rooms.', rooms
-      .map(room => [room.config.mode, room.config.format, '$' + credits(room.result.payouts[0] || 0) + ' returned', room.settledAt ?? room.createdAt,
+      .map(room => [room.config.mode, room.config.format, '$' + credits(room.result.payouts[room.seats?.find(player => player.account === accountId)?.seat ?? 0] || 0) + ' returned', room.settledAt ?? room.createdAt,
         '/en/case-battles/' + encodeURIComponent(room.id)])],
     '/en/account/originals': ['Originals history', 'Your latest settled rounds for each game.', [
       ...(wallet.coinflip?.history || []).map(item => round(item, 'Coinflip')),
@@ -378,7 +378,7 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
     : route === '/en/account/security' ? securityPage(wallet, securityOptions) + `
       <section class="td-profile-card td-security-card"><h2>Account ID</h2>
         <code class="td-setup-key">${escapeHTML(account.id)}</code></section>`
-    : route !== '/en/account' ? recordsPage(route, wallet, recentBattles, collected)
+    : route !== '/en/account' ? recordsPage(route, wallet, recentBattles, collected, account.id)
       : `<section class="td-profile-card"><h2>Personal info</h2>
         <form method="post" action="/auth/profile" class="td-profile-form">
           <label>Display name<input name="name" value="${escapeHTML(account.name)}" autocomplete="nickname" minlength="2" maxlength="32" required></label>

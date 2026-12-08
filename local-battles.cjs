@@ -28,7 +28,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const index = rooms.findIndex(item => item.id === room.id);
     const next = index < 0 ? [room, ...rooms] : rooms.with(index, room);
     let ordinary = 0;
-    const retained = next.filter(item => item.sponsorship || ++ordinary <= 50);
+    const retained = next.filter(item => item.sponsorship || (!item.result && !item.cancelled && item.seats?.length) || ++ordinary <= 50);
     fs.writeFileSync(file + '.tmp', JSON.stringify(retained));
     fs.renameSync(file + '.tmp',file);
     rooms = retained;
@@ -89,11 +89,16 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
   }
   function start(room, settle, clientSeed, playerId, divisorForSeat) {
     if (room.result) return room;
-    const bots = Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1);
+    if (room.cancelled) return { status: 409, error: 'This battle was canceled.' };
+    const seats = room.seats ?? [];
+    const bots = Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1)
+      .filter(seat => !seats.some(player => player.seat === seat));
     const packPrices = Object.fromEntries(room.config.ids.map(id => [id, packPrice(room, id)]));
     const roll = () => {
       const rng = fairness.open(room.fairnessTicket ?? fairness.commitment('battle'), clientSeed || room.id, Boolean(room.fairnessTicket));
-      const result = makeBattle(room.config, packs, [], rng.integer, divisorForSeat || (() => 1));
+      const occupants = [];
+      for (const player of seats) occupants[player.seat] = player;
+      const result = makeBattle(room.config, packs, occupants, rng.integer, divisorForSeat || (() => 1));
       result.fairness = rng.proof();
       return { result, packPrices };
     };
@@ -105,8 +110,9 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
   function callBot(room, seat, settle, clientSeed, divisorForSeat) {
     const bots = room.bots ?? [];
     if (room.result || bots.includes(seat)) return room;
+    if (room.seats?.some(player => player.seat === seat)) return { status: 409, error: 'That seat has a player.' };
     const filled = { ...room, bots: [...bots, seat].sort((a, b) => a - b) };
-    return filled.bots.length === seatCount(room.config.format) - 1 ? start(filled, settle, clientSeed, undefined, divisorForSeat) : save(filled);
+    return filled.bots.length + (room.seats?.length ?? 0) === seatCount(room.config.format) - 1 ? start(filled, settle, clientSeed, undefined, divisorForSeat) : save(filled);
   }
   function recreate(room, ownerId, demoOnly = false, cashPlay = false) {
     return save({ ...prepareRoom(room.config, room.lineup, ownerId, undefined, undefined, ownerId && !demoOnly ? room.borrow ?? 0 : 0),
@@ -119,17 +125,20 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
         .map(({ name, image, cents, weight }) => ({ name, image, cents, weight, chance: weight / pack.weight }));
       return [id, { name:pack.name, cover:pack.cover, cents:packPrice(room, id), reel }];
     }));
-    const { ownerId, playerId, fairnessTicket, agreement, commissionPaid, ...details } = room;
+    const { ownerId, playerId, seats, fairnessTicket, agreement, commissionPaid, ...details } = room;
     return { ...details, art, seatGroups: formats[room.config.format],
       ...(agreement && { agreement: { caller: agreement.caller, commission: agreement.commission, stake: agreement.stake } }),
       fairness: room.result?.fairness ?? fairness.publicProof(fairnessTicket, false) };
   }
   const entryCost = room => room.config.ids.reduce((total, id) => total + packPrice(room, id), 0);
-  function maximumPayout(room) {
+  function maximumPool(room) {
     const maxPool = room.config.ids.reduce((total, id) => total + packs.get(id).drops
       .reduce((highest, drop) => drop.weight > 0 ? Math.max(highest, drop.cents) : highest, 0), 0);
-    const winners = room.config.mode === 'Share' ? seatCount(room.config.format) : formats[room.config.format][0];
-    return Math.ceil(maxPool * seatCount(room.config.format) / winners);
+    return maxPool * seatCount(room.config.format);
   }
-  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,maximumPayout,quote,matchesQuote,accept,list:()=>rooms};
+  function maximumPayout(room) {
+    const winners = room.config.mode === 'Share' ? seatCount(room.config.format) : formats[room.config.format][0];
+    return Math.ceil(maximumPool(room) / winners);
+  }
+  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,maximumPayout,maximumPool,quote,matchesQuote,accept,list:()=>rooms};
 };

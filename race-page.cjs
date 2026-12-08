@@ -63,6 +63,7 @@ function raceReview(entry, account, record, week, active, admin, monthly) {
   const status = prizeDecision(entry, account?.wallet || {}, record, week, monthly);
   if (status === 'paid') return '<span class="td-race-state td-race-paid">Paid</span>';
   if (status === 'disqualified') return '<span class="td-race-state td-race-disqualified">Disqualified</span>';
+  if (account?.raceEligible === false) return '<span class="td-race-state td-race-disqualified">Ineligible</span>';
   const accountStatus = account && accountPolicy(account.wallet).status;
   return `<form class="td-race-review" action="${admin}/action" method="post">
     <input type="hidden" name="week" value="${week}">
@@ -94,9 +95,11 @@ function racePage(entries, journal, config) {
   const schedule = racePrizes(week, config, record);
   const prizePool = schedule.reduce((total, amount) => total + amount, 0);
   const participants = new Map(entries.map(entry => [entry.id, entry]));
-  const ranked = record?.winners?.map(winner => ({
-    ...winner, name: !admin && participants.get(winner.id)?.privateProfile ? 'Private player' : winner.name
-  })) ?? standings(entries, week, schedule, monthly);
+  const ranked = record?.winners?.map(winner => {
+    const participant = participants.get(winner.id);
+    if (!admin && participant?.raceEligible === false) return undefined;
+    return { ...winner, name: !admin && participant?.privateProfile ? 'Private player' : winner.name };
+  }) ?? standings(entries, week, schedule, monthly);
   const rows = schedule.map((prize, index) => {
     const entry = ranked[index];
     return { prize: entry?.prize ?? prize, entry, rank: index + 1, disqualified: Boolean(record?.disqualified?.[entry?.id]) };
@@ -118,8 +121,8 @@ function racePage(entries, journal, config) {
       ${raceTable(rows, entry => raceReview(entry, accountById.get(entry.id), record, week, inProgress, admin, monthly))}
     </section>`;
   }
-  const member = entries.find(entry => entry.id === accountId);
-  const personal = ranked.find(entry => entry.id === accountId);
+  const member = entries.find(entry => entry.id === accountId && entry.raceEligible !== false);
+  const personal = accountId ? ranked.find(entry => entry?.id === accountId) : undefined;
   return publicRacePage({
     title, description: `The top ${schedule.length} players share the ${monthly ? 'monthly' : 'weekly'} prize pool. Coinflip contributes 30% of the cash stake.`,
     now, start: week, end, inProgress, rows, member, ranked, picker, switcher,
@@ -147,7 +150,7 @@ function creatorRacePage(owner, campaign, standings, viewer, now, path) {
 
 function publicRacePage({ title, description, now, start, end, inProgress, rows, member, ranked, wager,
   prize, picker = '', next = '/en/race', status = '', switcher = '' }) {
-  const personalRank = member ? ranked.findIndex(entry => entry.id === member.id) : -1;
+  const personalRank = member ? ranked.findIndex(entry => entry?.id === member.id) : -1;
   return `<main class="td-race">
     ${switcher}
     <header class="td-race-hero">
@@ -174,7 +177,7 @@ function publicRacePage({ title, description, now, start, end, inProgress, rows,
     </section>
     <details id="race-rules" class="td-race-rules">
       <summary>How wagering counts</summary>
-      <div><p>Standings are based on qualifying cash wagers settled during the race. Race prizes require 5× qualifying wagering before withdrawal.</p>
+      <div><p>Standings are based on qualifying cash wagers settled during the race. Admin and streamer accounts are ineligible. Race prizes require 5× qualifying wagering before withdrawal.</p>
       <dl>${Object.entries(gameRates).filter(([name]) => name !== 'upgrader').map(([name, rate]) => `<div><dt>${name[0].toUpperCase() + name.slice(1)}</dt><dd>${rate}%</dd></div>`).join('')}</dl>
       <h3>Low targets and cash-outs</h3>
       <p>For a target or cash-out below 1.95×, use the first row that covers your multiplier. At 1.95× or higher, the usual game rate applies.</p>

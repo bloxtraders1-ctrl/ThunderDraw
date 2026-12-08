@@ -58,7 +58,7 @@ function trackRaceStake(wallet, cents, now, epoch, monthlyEpoch = Infinity) {
 }
 
 function standings(entries, week, schedule = prizes, monthly = false) {
-  return entries.map(({ id, name, wallet }) => ({ id, name, ...(monthly ? wallet.raceMonths : wallet.raceWeeks)?.[week] }))
+  return entries.filter(entry => entry.raceEligible !== false).map(({ id, name, wallet }) => ({ id, name, ...(monthly ? wallet.raceMonths : wallet.raceWeeks)?.[week] }))
     .filter(entry => entry.cents > 0)
     .sort((a, b) => b.cents - a.cents || a.reachedAt - b.reachedAt || a.id.localeCompare(b.id))
     .map((entry, index) => ({ ...entry, prize: schedule[index] || 0 }));
@@ -101,6 +101,9 @@ function decideRacePrize(context) {
   const target = operation === 'pay-race-prize' ? 'paid' : 'disqualified';
   const status = prizeDecision(winner, account.wallet, record, week, monthly);
   if (status === target) return { replayed: true };
+  if (operation === 'pay-race-prize' && account.raceEligible === false) {
+    return { status: 403, error: 'Admin and streamer accounts are ineligible for race prizes.' };
+  }
   if (status !== 'pending') return { status: 409, error: 'That prize has already been decided.' };
 
   if (!record) {

@@ -374,7 +374,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     return finishTip(updated);
   }
 
-  function tipPlayer(account, content, id, transfer, now = Date.now()) {
+  function tipPlayer(account, content, id, transfer, now = Date.now(), hideTip = false) {
     const match = /^\/tip\s+@?(?:"([^"]+)"|(.+?))\s+\$?(\d+(?:\.\d{1,2})?)$/i.exec(content);
     const cents = match && parseTipAmount(match[3]);
     if (!Number.isSafeInteger(cents) || cents < minTip || !/^[a-f0-9-]{36}$/.test(id || '')) {
@@ -384,7 +384,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     const room = read();
     if (room.mutes?.[account.id]) return muteRejection;
     const previous = room.playerTipReceipts?.[id];
-    if (previous) return previous.account === account.id && previous.cents === cents && previous.username === usernameKey(username)
+    if (previous) return previous.account === account.id && previous.cents === cents && previous.username === usernameKey(username) && Boolean(previous.hideTip) === hideTip
       ? { tipped: cents, recipient: previous.recipient } : { status: 409, message: 'This tip request was already used.' };
     const wait = (room.recentPosts?.[account.id]?.date ?? -Infinity) + sendInterval - now;
     if (wait > 0) return { status: 429, retryAfterMs: wait, message: 'Wait 3 seconds between messages.' };
@@ -394,11 +394,11 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     const message = { id, timestamp: now, playerTip: {
       ...authorFor(account), recipient, recipientRef: profileKey(paid.recipient.id), cents
     } };
-    room.messages = [...room.messages.slice(1 - historyLimit), message];
+    if (!hideTip) room.messages = [...room.messages.slice(1 - historyLimit), message];
     (room.recentPosts ??= {})[account.id] = { ...room.recentPosts[account.id], date: now };
-    (room.playerTipReceipts ??= {})[id] = { account: account.id, cents, username: usernameKey(username), recipient };
+    (room.playerTipReceipts ??= {})[id] = { account: account.id, cents, username: usernameKey(username), recipient, hideTip };
     save(room);
-    broadcast('message', message);
+    if (!hideTip) broadcast('message', message);
     for (const { res, accountId } of listeners) {
       if (accountId === paid.recipient.id) send(res, 'tip-reward', { cents, author: message.playerTip.author });
     }
