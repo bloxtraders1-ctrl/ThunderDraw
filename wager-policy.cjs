@@ -3,7 +3,7 @@
 const minDeposit = 500;
 const minWithdrawal = 1500;
 const minTip = 100;
-const requirements = { deposit: 1, tip: 5, reward: 5 };
+const requirements = { deposit: 1, tip: 2, reward: 5 };
 const turnoverSources = ['deposit', 'depositBonus', 'tip', 'reward'];
 const gameRates = { packs: 100, battles: 100, upgrader: 100, mines: 100, towers: 100,
   keno: 100, limbo: 50, coinflip: 30, blackjack: 13 };
