@@ -88,7 +88,18 @@ function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => fal
   const flows = new Map();
   const sessions = new Map();
   const challenges = new Map();
-  const callback = local => local + '/auth/google/callback';
+
+  // 🛑 FIXED CALLBACK FUNCTION HERE
+  const callback = local => {
+    const publicOrigin = process.env.THUNDERDRAW_PUBLIC_ORIGIN;
+    if (publicOrigin) return publicOrigin.replace(/\/$/, '') + '/auth/google/callback';
+    
+    const renderUrl = process.env.RENDER_EXTERNAL_URL;
+    if (renderUrl) return renderUrl.replace(/\/$/, '') + '/auth/google/callback';
+    
+    return local.replace('0.0.0.0', 'localhost') + '/auth/google/callback';
+  };
+  // 🛑 END OF FIX
 
   function session(req) {
     const token = getCookie(req, sessionCookie);
