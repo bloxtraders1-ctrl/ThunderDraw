@@ -316,6 +316,14 @@ async function run() {
   await stop();
   env.THUNDERDRAW_CASHIER_ENABLED = '1';
   env.DEPOSIT_USDT_ERC20_ADDRESS = '0x' + '1'.repeat(40);
+  env.THUNDERDRAW_ADMIN_IDS = '';
+  await start(customOrigin);
+  assert.equal((await send('/en')).status, 200, 'incomplete cashier settings do not take the site offline');
+  assert.equal((await send('/healthz')).json().paymentsEnabled, false);
+  assert.equal((await send('/auth/deposit', { body: {} })).status, 403);
+  assert.ok(!fs.existsSync(path.join(dataDirectory, 'cash.sqlite')), 'no ledger is created before configuration passes');
+  await stop();
+  env.THUNDERDRAW_ADMIN_IDS = fixture.id;
   await start(customOrigin);
   assert.deepEqual((await send('/healthz')).json(),
     { status: 'ok', environment: 'render', paymentsEnabled: true, cashPlayEnabled: false });

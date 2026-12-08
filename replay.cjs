@@ -76,21 +76,8 @@ const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('.
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const enrolments = new Map();
 const dataDirectory = runtimePath || __dirname;
-const cashLedgerModule = manualCashEnabled ? require('./cash-ledger.cjs') : null;
+let cashLedgerModule;
 let cashLedger;
-if (manualCashEnabled) {
-  if (!runtimePath || !publicOrigin ||
-      !(process.env.THUNDERDRAW_ADMIN_IDS || '').split(',').some(id => /^[a-f0-9]{64}$/i.test(id.trim()))) {
-    throw new Error('Configure the HTTPS origin, persistent data directory, and cashier administrator IDs before enabling cash payments.');
-  }
-  const storage = fs.realpathSync(runtimePath);
-  const ledgerFile = process.env.THUNDERDRAW_CASH_LEDGER || path.join(storage, 'cash.sqlite');
-  if (!path.isAbsolute(ledgerFile) || fs.realpathSync(path.dirname(ledgerFile)) !== storage ||
-      fs.existsSync(ledgerFile) && fs.lstatSync(ledgerFile).isSymbolicLink()) {
-    throw new Error('The cash ledger must be a file on the configured data disk.');
-  }
-  cashLedger = cashLedgerModule.openCashLedger(ledgerFile);
-}
 const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
 const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
@@ -2756,13 +2743,41 @@ server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxHeadersCount = 100;
 
+function startManualCashier() {
+  const problems = [];
+  const adminIds = (process.env.THUNDERDRAW_ADMIN_IDS || '').split(',').map(id => id.trim().toLowerCase());
+  if (!publicOrigin) problems.push('Set THUNDERDRAW_PUBLIC_ORIGIN to the public HTTPS origin.');
+  if (!runtimePath) problems.push('Set THUNDERDRAW_DATA_DIR to the existing persistent disk directory.');
+  if (!adminIds.some(id => /^[a-f0-9]{64}$/.test(id))) {
+    problems.push('Set THUNDERDRAW_ADMIN_IDS to a comma-separated list of full 64-character account IDs.');
+  } else if (runtimePath) {
+    const hasCashier = profiles.list().some(profile => isAdmin(profile, profiles.list) &&
+      readLocalWallet(accountWalletPath(profile.id)).profileSecurity?.totp);
+    if (!hasCashier) problems.push('At least one configured admin must exist on that disk and have an authenticator enabled.');
+  }
+  if (runtimePath && !Object.values(activeDepositAddresses(depositSettings())).some(networks => Object.keys(networks).length)) {
+    problems.push('Configure at least one valid DEPOSIT_*_ADDRESS.');
+  }
+  if (problems.length) return problems;
+  const storage = fs.realpathSync(runtimePath);
+  const ledgerFile = process.env.THUNDERDRAW_CASH_LEDGER || path.join(storage, 'cash.sqlite');
+  if (!path.isAbsolute(ledgerFile) || fs.realpathSync(path.dirname(ledgerFile)) !== storage ||
+      fs.existsSync(ledgerFile) && fs.lstatSync(ledgerFile).isSymbolicLink()) {
+    return ['THUNDERDRAW_CASH_LEDGER must point to a file directly under THUNDERDRAW_DATA_DIR.'];
+  }
+  cashLedgerModule = require('./cash-ledger.cjs');
+  cashLedger = cashLedgerModule.openCashLedger(ledgerFile);
+  return [];
+}
+
 if (manualCashEnabled) {
-  const hasDepositMethod = Object.values(activeDepositAddresses(depositSettings()))
-    .some(networks => Object.keys(networks).length);
-  const hasCashier = profiles.list().some(profile => isAdmin(profile, profiles.list) &&
-    readLocalWallet(accountWalletPath(profile.id)).profileSecurity?.totp);
-  if (!hasDepositMethod || !hasCashier) {
-    throw new Error('Cash payments require a configured receiving address and an administrator with an authenticator.');
+  try {
+    for (const problem of startManualCashier()) console.error('Cashier disabled: ' + problem);
+  } catch (error) {
+    cashLedger = undefined;
+    // Leave the service running and keep player-facing payment routes closed.
+    const code = typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? ' (' + error.code + ')' : '';
+    console.error('Cashier disabled: could not open or check the cash configuration' + code + '. Check disk access and the ledger path.');
   }
 }
 
