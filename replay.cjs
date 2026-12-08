@@ -59,7 +59,12 @@ const { createLiveChat, chatAccess, trackChatWager } = require('./live-chat.cjs'
 const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('./chat-players.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const enrolments = new Map();
-const dataDirectory = __dirname;
+const configuredDataDirectory = process.env.THUNDERDRAW_DATA_DIR;
+if (configuredDataDirectory && (!path.isAbsolute(configuredDataDirectory) ||
+    !fs.statSync(configuredDataDirectory).isDirectory())) {
+  throw new Error('THUNDERDRAW_DATA_DIR must be an existing absolute directory.');
+}
+const dataDirectory = configuredDataDirectory || __dirname;
 const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
 const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
@@ -70,7 +75,7 @@ const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (requ
     console.error('Could not record sign-in review metadata.');
   }
 }, id => Boolean(readLocalWallet(accountWalletPath(id)).profileSecurity?.totp), {
-  secureCookies: false,
+  secureCookies: /^https:\/\//i.test(process.env.THUNDERDRAW_PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || ''),
   clientId: process.env.THUNDERDRAW_GOOGLE_CLIENT_ID || '',
   clientSecret: process.env.THUNDERDRAW_GOOGLE_CLIENT_SECRET || '',
 });
@@ -1132,7 +1137,7 @@ const server = http.createServer(async (req,res) => {
     if (route === '/_local/staging.css' && req.method === 'GET') return send(200, 'text/css; charset=utf-8', fs.readFileSync(path.join(__dirname, 'product', 'staging.css')));
     if (route === '/healthz' && req.method === 'GET') return send(200, 'application/json', JSON.stringify({status:'ok', environment:'staging', paymentsEnabled:true}));
     if (/^\/(?:en\/)?auth\/google(?:\/|$)/i.test(route)) {
-      if (!googleAuth.configured || req.method !== 'GET') {
+      if (!googleAuth.configured || (req.method !== 'GET' && !(route === '/auth/google/signup' && req.method === 'POST'))) {
         return send(403, 'text/plain', 'Google sign-in is unavailable for this request.');
       }
     }
@@ -1642,7 +1647,7 @@ const server = http.createServer(async (req,res) => {
       return send(200, 'text/html; charset=utf-8', documentPage('Verify sign-in', accountPages.verifyPage(url.searchParams.has('status'))));
     }
     if (route === '/auth/factor' && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open the ThunderDraw sign-in page.');
+      if (req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw sign-in page.');
       const fields = await credentialFields(req);
       const location = googleAuth.finishFactor(req, res, id => !security.limitAttempts('signin:' + id) &&
         !updateLocalWallet(accountWalletPath(id), wallet => security.acceptSignIn(wallet.profileSecurity?.totp, fields.get('code'))
@@ -1650,7 +1655,7 @@ const server = http.createServer(async (req,res) => {
       return redirectTo(res, location);
     }
     if (route === '/auth/profile-security' && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open your ThunderDraw profile.');
+      if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open your ThunderDraw profile.');
       route = '/en/account/security';
       const render = (status, options) => send(status, 'text/html; charset=utf-8', documentPage('Security',
         accountPages.profilePage(account, readLocalWallet(walletPath), null, local, route, '', [], new URLSearchParams(), options)));
@@ -1733,6 +1738,22 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && /^\/en\/auth\/google\/(?:start|callback)$/.test(route)) {
       return redirectTo(res, route.slice('/en'.length) + url.search);
     }
+    if (route === '/auth/google/signup' && req.method === 'POST') {
+      if (req.headers.origin !== local || req.headers.host !== new URL(local).host) {
+        return send(403, 'application/json', '{"message":"Open ThunderDraw on its configured domain to start Google signup."}');
+      }
+      if (typeof require('./accounts.cjs').signupConsent !== 'function') {
+        console.error('Google signup unavailable: accounts.cjs does not export signupConsent.');
+        return send(503, 'application/json', '{"message":"Google signup is temporarily unavailable."}');
+      }
+      let fields;
+      try { fields = await credentialFields(req); }
+      catch (error) {
+        if (!(error instanceof AccountError)) throw error;
+        return send(error.status, 'application/json', JSON.stringify({ message: error.message }));
+      }
+      return googleAuth.start(req, res, local, fields, true);
+    }
     if (route === '/auth/google/start' && req.method === 'GET') return googleAuth.start(req, res, local, url.searchParams);
     if (route === '/auth/google/callback' && req.method === 'GET') return await googleAuth.finish(req, res, local, url.searchParams);
     if (route === '/auth/tip' && req.method === 'POST') {
@@ -1790,7 +1811,13 @@ const server = http.createServer(async (req,res) => {
         walletPages.walletPage(readLocalWallet(walletPath), result.error, true, activeDepositAddresses(depositSettings()))));
     }
     if (credentialRoutes.has(route) && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw account page.');
+      if (req.headers.origin !== local || req.headers.host !== new URL(local).host) {
+        return send(403, 'application/json', '{"message":"Use the ThunderDraw account page on its configured domain."}');
+      }
+      // Restore authentication only. Leave other previously blocked actions unchanged.
+      if (!['/auth/signup', '/auth/signin', '/auth/sign-out'].includes(route)) {
+        return send(403, 'text/plain', 'Use the ThunderDraw account page.');
+      }
       if (route === '/auth/sign-out') return googleAuth.signOut(req, res);
       const authForm = route === '/auth/signup' || route === '/auth/signin';
       const destination = {
@@ -2536,7 +2563,7 @@ server.on('listening', () => {
   } else if (resetRequested) {
     console.log('The activity reset has already been applied.');
   }
-  local = process.env.THUNDERDRAW_PUBLIC_ORIGIN || (process.env.RENDER_EXTERNAL_URL ? process.env.RENDER_EXTERNAL_URL.replace(/\/$/, '') : 'http://' + host + ':' + server.address().port);
+  local = (process.env.THUNDERDRAW_PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || ('http://' + host + ':' + server.address().port)).replace(/\/$/, '');
   const start = local + '/en';
   console.log('Server running on port ' + server.address().port);
   console.log(start);
