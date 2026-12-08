@@ -2573,10 +2573,10 @@ server.on('listening', () => {
 });
 
 server.on('error', error => {
-  if (!hosted && error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
+  if (hosted && error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
     triedFallback = true;
     console.log('Port ' + preferredPort + ' is in use. Trying a free port.');
-    server.listen(0, host);
+    server.listen(0, '0.0.0.0');
     return;
   }
   console.error('ThunderDraw could not start: ' + error.message);
@@ -2587,4 +2587,8 @@ server.requestTimeout = 30_000;
 server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxHeadersCount = 100;
-server.listen(preferredPort, host);
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server running on port ${PORT}`);
+});
