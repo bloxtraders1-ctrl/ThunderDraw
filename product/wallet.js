@@ -38,12 +38,16 @@
   }
 
   function viewWallet(panel, name) {
-    for (const view of panel.querySelectorAll('[data-wallet-view]')) view.hidden = view.dataset.walletView !== name;
+    const shown = name === 'promo' ? 'deposit' : name;
+    for (const view of panel.querySelectorAll('[data-wallet-view]')) view.hidden = view.dataset.walletView !== shown;
+    for (const form of panel.querySelectorAll('[data-deposit-content]')) {
+      form.hidden = form.dataset.depositContent !== (name === 'promo' ? 'promo' : 'crypto');
+    }
     for (const tab of panel.querySelectorAll('[data-wallet-tab]')) {
-      if (tab.dataset.walletTab === name) tab.setAttribute('aria-current', 'true');
+      if ([name, shown].includes(tab.dataset.walletTab)) tab.setAttribute('aria-current', 'true');
       else tab.removeAttribute('aria-current');
     }
-    if (name === 'withdraw') void readWallet();
+    if (name === 'withdraw' || name === 'tip') void readWallet();
     if (name === 'history') {
       const history = panel.querySelector('[data-cash-history]');
       if (history) void loadPaymentHistory(history);
@@ -109,11 +113,13 @@
 
   const walletRoute = document.querySelector('[data-cash-wallet-route]');
   if (walletRoute) {
-    const tab = walletRoute.querySelector('[data-wallet-tab][aria-current]')?.dataset.walletTab || 'deposit';
+    const promo = walletRoute.querySelector('[data-wallet-tab="promo"][aria-current]');
+    const tab = promo ? 'promo' : walletRoute.querySelector('[data-wallet-tab][aria-current]')?.dataset.walletTab || 'deposit';
     const dialog = document.getElementById('td-deposit');
-    const message = walletRoute.querySelector('[data-wallet-view]:not([hidden]) [data-manual-wallet-status]');
+    const selector = tab === 'promo' ? '[data-deposit-content="promo"]' : '[data-wallet-view="' + tab + '"]';
+    const message = walletRoute.querySelector(selector + ' [data-manual-wallet-status]');
     if (message?.textContent && dialog) {
-      const status = dialog.querySelector('[data-wallet-view="' + tab + '"] [data-manual-wallet-status]');
+      const status = dialog.querySelector(selector + ' [data-manual-wallet-status]');
       if (status) {
         status.textContent = message.textContent;
         status.toggleAttribute('data-error', message.hasAttribute('data-error'));
@@ -125,6 +131,7 @@
   document.addEventListener('change', event => {
     const input = event.target;
     if (input.matches('[data-deposit-choice]')) {
+      viewWallet(input.closest('.td-deposit-panel'), 'deposit');
       markDepositOffer(input.form);
       return;
     }
@@ -163,6 +170,33 @@
 
   document.addEventListener('submit', async event => {
     const form = event.target;
+    if (form.matches('[data-promo-claim], [data-cash-tip]')) {
+      const tip = form.hasAttribute('data-cash-tip');
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      if (button.disabled) return;
+      const status = form.querySelector('[data-manual-wallet-status]');
+      status.textContent = tip ? 'Sending tip…' : 'Checking code…';
+      status.removeAttribute('data-error');
+      button.disabled = true;
+      try {
+        const response = await fetch(form.action, { method: 'POST', headers: { Accept: 'application/json' },
+          body: new URLSearchParams(new FormData(form)) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || (tip ? 'Could not send the tip.' : 'Could not claim the code.'));
+        status.textContent = tip ? 'Tip sent.' : result.replayed ? 'You already claimed this code.' :
+          '$' + format.format(result.cents / 100) + ' added to your Wallet.';
+        form.reset();
+        if (tip) form.elements.id.value = crypto.randomUUID();
+        window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: result.balanceCents }));
+      } catch (error) {
+        status.setAttribute('data-error', '');
+        status.textContent = error.message || (tip ? 'Could not send the tip.' : 'Could not claim the code.');
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
     if (form.matches('[data-manual-wallet-form]')) {
       event.preventDefault();
       const button = form.querySelector('button[type="submit"]');

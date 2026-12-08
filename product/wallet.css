@@ -272,7 +272,7 @@
 @media (max-width: 750px) {
   .td-deposit-dialog { height: auto; max-height: calc(100dvh - 24px); }
   .td-deposit-heading { min-height: 62px; }
-  .td-deposit-tabs { min-height: 40px; }
+  .td-deposit-tabs { min-height: 40px; gap: 14px; flex-wrap: wrap; }
   .td-deposit-heading, .td-deposit-tabs, .td-deposit-form, .td-deposit-rail { padding-inline: 14px; }
   .td-deposit-layout { display: block; }
   .td-deposit-rail { padding-block: 12px; }
@@ -518,4 +518,21 @@
   .td-cash-record { padding: 10px; }
   .td-cash-record-head { grid-template-columns: 24px minmax(0, 1fr) auto; gap: 7px; }
   .td-cash-record-icon { width: 24px; height: 24px; }
+}
+
+.td-crypto-choices .td-promo-code-banner {
+  min-height: 105px;
+  align-items: center;
+  color: #f4f9fc;
+  text-decoration: none;
+  background: linear-gradient(90deg, #0e1d2d 8%, #0e1d2da0 48%, transparent), url('/_local/promo-wallet.webp') right center / cover, #122433;
+}
+.td-crypto-choices .td-promo-code-banner[aria-current], .td-crypto-choices .td-promo-code-banner:hover {
+  outline: 2px solid #82c9ee;
+  outline-offset: -2px;
+}
+[data-promo-claim] h2 { margin: 0; font-size: 19px; }
+[data-status="credited"] .td-cash-record-status { background: #244538; color: #b3f0cc; }
+@media (max-width: 580px) {
+  .td-crypto-choices .td-promo-code-banner { grid-column: 1 / -1; min-height: 76px; }
 }

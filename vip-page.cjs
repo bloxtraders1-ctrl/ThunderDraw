@@ -1,10 +1,10 @@
 'use strict';
 
 const { escapeHTML } = require('./account-pages.cjs');
-const { dollars, gameRates, wagerCredit } = require('./wager-policy.cjs');
-const { qualifyingDeposit, milestones, bountyTiers, bountyCap, currentBounty,
+const { dollars, gameRates, wagerCredit, requirements } = require('./wager-policy.cjs');
+const { qualifyingDeposit, joinOfferActive, minimumVipDeposit, milestones, bountyTiers, bountyCap, currentBounty,
   monthlyMilestones, eligible, isVip, settings, maxLossback } = require('./vip.cjs');
-const { bonusCap, offerTiers } = require('./deposit-offer.cjs');
+const { bonusCap, offerTiers, quoteOffer } = require('./deposit-offer.cjs');
 const { rankSteps, progression, rankProgress, formatWager } = require('./levels.cjs');
 
 const asset = file => '/_local/vip-club/' + file + '.webp';
@@ -204,18 +204,18 @@ function membershipPerks(member, lossback, tiers) {
   </section>`;
 }
 
-function supportingContent(account, member, approved, tiers) {
+function supportingContent(account, member, approved, tiers, threshold) {
   const nextPage = member ? ['/en/raffles', 'Open Rewards'] : account ? ['/en/wallet', 'Open Wallet'] : ['/en/account', 'Sign In'];
   return `
     ${popup('vip-join', 'How to Join VIP', `<ol class="td-vip-info-section td-vip-info-guide">
       <li><strong>Sign in to ThunderDraw</strong><p>Use your account to access the wallet and track rewards.</p></li>
-      <li><strong>Meet the review threshold</strong><p>Make a single approved deposit of at least ${money(qualifyingDeposit)}.</p></li>
+      <li><strong>Meet the review threshold</strong><p>Make a single approved deposit of at least ${money(threshold)}.</p></li>
       <li><strong>Wait for VIP approval</strong><p>Approved membership and assigned bounty targets appear on this page.</p></li>
       <li><strong>Track your rewards</strong><p>Review monthly rewards on VIP and open eligible daily packs on Rewards.</p></li>
     </ol><p><a class="${buttonClass}" href="${nextPage[0]}">${nextPage[1]}</a></p>`)}
     ${popup('vip-eligibility', 'VIP Eligibility', `<div class="td-vip-info-section">
       <p>${member ? 'Your VIP membership is active.' : approved ? 'A qualifying deposit has been received. Your account can be reviewed for VIP.' :
-        'A single approved deposit of at least ' + money(qualifyingDeposit) + ' qualifies your account for VIP review.'}</p>
+        'A single approved deposit of at least ' + money(threshold) + ' qualifies your account for VIP review.'}</p>
       <p>Wager bounties require VIP approval and a target assigned to your account by ThunderDraw.</p>
     </div>`)}
     ${popup('vip-how-bounty', 'How It Works', `<div class="td-vip-info-section">
@@ -226,12 +226,14 @@ function supportingContent(account, member, approved, tiers) {
     </div>`)}
     ${popup('vip-deposit', 'Deposit Bonus Tiers', `<div class="td-vip-info-section">
       <p>Choose Deposit with bonus in your wallet. Eligible VIP deposits earn up to ${money(bonusCap)} in bonus credit per approved deposit.</p>
-      <table class="td-vip-info-table"><thead><tr><th scope="col">Deposit</th><th scope="col">Bonus</th><th scope="col">Wagering</th></tr></thead>
+      <p>The multiplier applies to the full deposit amount. A ${wholeDollars(10000)} VIP bonus deposit adds a ${wholeDollars(quoteOffer(10000, true).cents)} cash bonus and requires ${wholeDollars(quoteOffer(10000, true).requiredCents)} in qualifying wagers before withdrawal.</p>
+      <table class="td-vip-info-table"><thead><tr><th scope="col">Deposit</th><th scope="col">Bonus</th><th scope="col">Wagering on deposit</th></tr></thead>
         <tbody>${tiers.map((tier, index) => `<tr><th scope="row">${money(tier.minimum)}${tiers[index + 1] ? '–' + money(tiers[index + 1].minimum - 1) : '+'}</th>
           <td>${tier.rate}%</td><td>${tier.wagering / 100}×</td></tr>`).join('')}</tbody></table>
+      <p>Received tips and promo rewards each require ${requirements.tip}× their value in qualifying wagers. These requirements add to any outstanding deposit bonus wagering.</p>
     </div>`)}
     ${popup('vip-faq', 'VIP FAQs', `<div class="td-vip-info-section td-vip-faq-copy">
-      <h3>How do I qualify for VIP?</h3><p>Make a single approved deposit of at least ${money(qualifyingDeposit)} to qualify for VIP review.</p>
+      <h3>How do I qualify for VIP?</h3><p>Make a single approved deposit of at least ${money(threshold)} to qualify for VIP review.</p>
       <h3>Can a wager count for both rewards?</h3><p>Yes. Qualifying wagers settled during an active bounty contribute to both rewards.</p>
       <h3>What happens at the monthly reset?</h3><p>Milestone and bounty progress restart on the first of each month at 00:00 UTC. Your assigned bounty tier and wallet credits carry forward.</p>
       <h3>How does monthly lossback work?</h3><p>Lossback uses eligible net cash losses during VIP play. Claim it after the UTC calendar month closes.</p>
@@ -240,11 +242,11 @@ function supportingContent(account, member, approved, tiers) {
     ${weightExamples()}`;
 }
 
-function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], depositApproved } = {}) {
+function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], depositApproved, now = Date.now() } = {}) {
   const member = isVip(wallet);
-  const approved = depositApproved ?? eligible(wallet);
+  const approved = depositApproved ?? eligible(wallet, now);
   const { lossback } = settings(wallet);
-  const now = Date.now();
+  const threshold = minimumVipDeposit(now);
   const { wagered, credited, startsAt, endsAt } = monthlyMilestones(wallet, now);
   const assigned = member ? currentBounty(wallet, now) : null;
   const tiers = offerTiers(true);
@@ -257,6 +259,7 @@ function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], deposi
       <div class="td-vip-hero-copy">
         <h1><span>ThunderDraw</span> VIP Club</h1>
         <p>Explore the rank collection, monthly rewards, and member benefits.</p>
+        ${joinOfferActive(now) && !member ? `<p class="td-vip-join-offer">VIP offer through 15 December (UTC). One approved ${money(threshold)} deposit qualifies you for review. The usual ${money(qualifyingDeposit)} threshold returns on 16 December.</p>` : ''}
         <div class="td-vip-actions"><a class="${buttonClass}" href="#vip-ranks">Explore Ranks</a>${popupButton('vip-join', 'How to Join VIP')}</div>
         ${member || approved ? `<p class="td-vip-membership">${member ? 'VIP membership active' : 'Qualifying deposit received'}</p>` : ''}
       </div>
@@ -293,7 +296,7 @@ function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], deposi
         <a class="${buttonClass} td-vip-action-secondary" href="/en/policies/code-of-ethics">Responsible Play</a>
       </div>
     </section>
-    ${supportingContent(account, member, approved, tiers)}
+    ${supportingContent(account, member, approved, tiers, threshold)}
   </main>`;
 }
 

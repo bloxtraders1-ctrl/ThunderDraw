@@ -225,12 +225,12 @@ function cashWalletFields(accountId) {
 }
 
 function cashWalletOptions(account) {
-  return { bonusAvailable: cashPlayReady(),
+  return { bonusAvailable: cashPlayReady(), promoAvailable: Boolean(cashLedger),
     bonusRemaining: cashLedger?.bonusRemaining(account.id) ?? 0, bonusProgress: cashLedger?.bonusProgress(account.id) ?? 100 };
 }
 
-const hasVipDeposit = (wallet, id) => vip.eligible(wallet) ||
-  Boolean(cashLedger?.hasApprovedDeposit(id, vip.qualifyingDeposit));
+const hasVipDeposit = (wallet, id, now = Date.now()) => vip.eligible(wallet, now) ||
+  Boolean(cashLedger?.hasApprovedDeposit(id, vip.minimumVipDeposit(now)));
 
 function cashAction(account, wallet, game, id, settings) {
   const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
@@ -274,6 +274,17 @@ function tipAccount(account, username, id, cents) {
   if (recipient.id === account.id) return { status: 400, error: 'Choose another player.' };
   const from = accountWalletPath(account.id);
   const to = accountWalletPath(recipient.id);
+  if (hostedDemoOnly) {
+    if (!cashLedger) return { status: 403, error: 'Wallet tips are unavailable.' };
+    const hold = accountHold(readLocalWallet(from)) || accountHold(readLocalWallet(to));
+    if (hold) return hold;
+    try {
+      return { ...cashLedger.transferTip({ sender: account.id, recipient: recipient.id, id, cents }), recipient };
+    } catch (error) {
+      if (error instanceof cashLedgerModule.CashLedgerError) return { status: 409, error: error.message };
+      throw error;
+    }
+  }
   return withWalletLock(path.join(accountsDirectory, '.tips.lock'), () =>
     withWalletLock(from + '.lock', () => withWalletLock(to + '.lock', () => ({
       ...transferTip(accountsDirectory, account, recipient, readLocalWallet(from), readLocalWallet(to), id, cents, Date.now()),
@@ -614,8 +625,8 @@ function payCreatorPrize(id, campaign, cents, now, actor) {
 }
 
 function changeRoleControls(wallet, fields, actor, target, now) {
-  if (fields.get('accountRole') === 'vip-user' && accountRole(wallet) !== 'vip-user' && !hasVipDeposit(wallet, target.id)) {
-    return { status: 409, error: 'VIP requires one approved deposit of at least $1,500.' };
+  if (fields.get('accountRole') === 'vip-user' && accountRole(wallet) !== 'vip-user' && !hasVipDeposit(wallet, target.id, now)) {
+    return { status: 409, error: 'VIP requires one approved deposit of at least ' + wagering.dollars(vip.minimumVipDeposit(now)) + '.' };
   }
   const previousRole = accountRole(wallet);
   const result = saveControls(wallet, fields, actor, target.id, now);
@@ -924,6 +935,7 @@ const localAssets = {
   '/_local/payment-copy.js':['product/payment-copy.js','application/javascript'],
   '/_local/wallet.js':['product/wallet.js','application/javascript'],
   '/_local/wallet.css':['product/wallet.css','text/css'],
+  '/_local/promo-wallet.webp':['product/promo-wallet.webp','image/webp'],
   '/_local/action-buttons.css':['product/action-buttons.css','text/css'],
   '/_local/account.js':['product/account.js','application/javascript'],
   '/_local/account.css':['product/account.css','text/css'],
@@ -1314,7 +1326,8 @@ const server = http.createServer(async (req,res) => {
         const cashQueue = rows && { count: rows.length,
           html: params.get('tab') === 'cashier' ? cashQueuePage(rows, adminRoute, profiles.get,
             requester.id === cashTreasuryId ? { available: cashLedger.balance(cashLedgerModule.gameReserveAccount).available,
-              wallet: cashLedger.balance(requester.id).available, moved: params.get('reserve') === 'updated' } : null) : '' };
+              wallet: cashLedger.balance(requester.id).available, moved: params.get('reserve') === 'updated' } : null,
+            cashLedger.listPromos()) : '' };
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
           adminPage(raceEntries(), { actor: requester.id, params, error, raceJournal, race, cashQueue, depositsConfig: depositSettings() }), '',
           '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
@@ -1333,6 +1346,21 @@ const server = http.createServer(async (req,res) => {
         return send(404, 'text/plain; charset=utf-8', 'Page not found.');
       }
       const operation = fields.get('operation');
+      if (cashLedger && ['promo-create', 'promo-disable'].includes(operation)) {
+        const queue = new URLSearchParams({ tab: 'cashier' });
+        const wantsJSON = req.headers.accept === 'application/json';
+        try {
+          const limit = (fields.get('limit') || '').trim();
+          const promo = cashLedger.managePromo({ code: fields.get('code'), actor: requester.id,
+            cents: parseDollars(fields.get('amount')), requiresDeposit: fields.get('recentDeposit') === '1',
+            limit: limit ? (/^\d+$/.test(limit) ? Number(limit) : NaN) : null, disable: operation === 'promo-disable' });
+          return wantsJSON ? json({ code: promo.code, disabled: promo.disabled_at !== null }) : redirectTo(res, adminRoute + '?tab=cashier#promo-codes');
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return wantsJSON ? send(409, 'application/json', JSON.stringify({ message: error.message }))
+            : renderAdmin(409, queue, error.message);
+        }
+      }
       if (cashLedger && ['reserve-fund', 'reserve-release'].includes(operation)) {
         if (requester.id !== cashTreasuryId) return send(403, 'application/json', '{"message":"Only the configured reserve operator can move reserve funds."}');
         let result;
@@ -1557,8 +1585,8 @@ const server = http.createServer(async (req,res) => {
         return reply(result.status || 200, result);
       }
       const message = fields.get('message')?.trim();
-      if (hostedDemoOnly && (fields.get('action') === 'join' || /^\/tip(?:rain)?(?:\s|$)/i.test(message || ''))) {
-        return reply(403, { message: 'Balance tips and Rain payouts are unavailable.' });
+      if (hostedDemoOnly && (fields.get('action') === 'join' || /^\/tiprain(?:\s|$)/i.test(message || ''))) {
+        return reply(403, { message: 'Rain payouts are unavailable.' });
       }
       const result = fields.get('action') === 'join' ? liveChat.join(account, fields.get('dropAt'))
         : /^\/tiprain(?:\s|$)/i.test(message || '') ? liveChat.tip(account, message, fields.get('requestId'))
@@ -1930,22 +1958,25 @@ const server = http.createServer(async (req,res) => {
       if (result.codes) return render(200, { codes: result.codes });
       return redirectTo(res, route + '?status=secured');
     }
-    if (hostedDemoOnly && (manualCashWrite || route === '/en/wallet' && req.method === 'GET')) {
-      if (!account) return manualCashWrite
+    const promoWrite = route === '/auth/promo-code' && req.method === 'POST';
+    const tipWrite = route === '/auth/tip' && req.method === 'POST';
+    if (hostedDemoOnly && (promoWrite || tipWrite || manualCashWrite || route === '/en/wallet' && req.method === 'GET')) {
+      if (!account) return manualCashWrite || promoWrite || tipWrite
         ? send(401, 'application/json', '{"message":"Sign in to use your cash wallet."}')
         : redirectTo(res, '/en/account?auth=signin');
       const wallet = readLocalWallet(walletPath);
       const addresses = cashLedger ? activeDepositAddresses(depositSettings()) : {};
       const deposit = route === '/auth/deposit';
-      const tab = manualCashWrite ? (deposit ? 'deposit' : 'withdraw') : url.searchParams.get('tab');
+      const tab = promoWrite ? 'promo' : tipWrite ? 'tip' : manualCashWrite ? (deposit ? 'deposit' : 'withdraw') : url.searchParams.get('tab');
       const walletOptions = cashWalletOptions(account);
       const renderCashWallet = (status, notice, error) => {
         route = '/en/wallet';
+        const history = cashLedger ? [...cashLedger.manualHistory(account.id), ...cashLedger.tipHistory(account.id), ...cashLedger.promoHistory(account.id)
+          .map(item => ({ ...item, kind: 'promo', status: 'credited' }))].sort((a, b) => b.created_at - a.created_at).slice(0, 50) : [];
         return send(status, 'text/html; charset=utf-8', documentPage('Cash wallet', cashWalletPage(
-          cashLedger?.balance(account.id),
-          cashLedger?.manualHistory(account.id) ?? [], addresses, wallet, notice, error, tab, walletOptions)));
+          cashLedger?.balance(account.id), history, addresses, wallet, notice, error, tab, walletOptions)));
       };
-      if (!manualCashWrite) return renderCashWallet(200, url.searchParams.get('status'));
+      if (!manualCashWrite && !promoWrite && !tipWrite) return renderCashWallet(200, url.searchParams.get('status'));
       if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open ThunderDraw to use your cash wallet."}');
       const wantsJSON = req.headers.accept === 'application/json';
       const reject = (status, message) => wantsJSON
@@ -1953,6 +1984,29 @@ const server = http.createServer(async (req,res) => {
       const hold = accountHold(wallet);
       if (hold) return reject(hold.status, hold.error);
       if (!cashLedger) return reject(403, 'Cash wallet is currently unavailable.');
+      if (tipWrite) {
+        try {
+          const fields = await credentialFields(req);
+          const result = tipAccount(account, fields.get('username') || '', fields.get('id'), wagering.parseTipAmount(fields.get('amount')));
+          if (result.error) return reject(result.status || 409, result.error);
+          return wantsJSON ? json({ balanceCents: result.balanceCents, replayed: result.replayed })
+            : redirectTo(res, '/en/wallet?tab=tip&status=tip-sent');
+        } catch (error) {
+          if (error instanceof AccountError) return reject(error.status || 400, error.message);
+          throw error;
+        }
+      }
+      if (promoWrite) {
+        if (security.limitAttempts('promo:' + account.id, 20)) return reject(429, 'Too many promo code attempts. Try again in five minutes.');
+        try {
+          const fields = await credentialFields(req);
+          const result = cashLedger.redeemPromo(account.id, fields.get('code'));
+          return wantsJSON ? json(result) : redirectTo(res, '/en/wallet?tab=promo&status=promo-claimed');
+        } catch (error) {
+          if (error instanceof cashLedgerModule.CashLedgerError || error instanceof AccountError) return reject(error.status || 409, error.message);
+          throw error;
+        }
+      }
       let fields;
       let result;
       let bonus;
@@ -2033,7 +2087,6 @@ const server = http.createServer(async (req,res) => {
     if (route === '/auth/google/start' && req.method === 'GET') return googleAuth.start(req, res, local, url.searchParams);
     if (route === '/auth/google/callback' && req.method === 'GET') return await googleAuth.finish(req, res, local, url.searchParams);
     if (route === '/auth/tip' && req.method === 'POST') {
-      if (hostedDemoOnly) return send(403, 'application/json', '{"message":"Wallet tips are unavailable."}');
       if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw wallet.');
       let fields;
       try { fields = await credentialFields(req); }

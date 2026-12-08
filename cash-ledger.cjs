@@ -7,11 +7,14 @@ const { DatabaseSync } = require('node:sqlite');
 const { normalizedQuote, verifyCashTransfer, rails } = require('./cash-chain.cjs');
 const { validPaymentNetwork } = require('./wallet-deposit.cjs');
 const { transactionReference, validDestination } = require('./crypto-details.cjs');
-const { minDeposit, minWithdrawal, wagerCredit, dollars } = require('./wager-policy.cjs');
+const { minDeposit, minWithdrawal, minTip, wagerCredit, dollars, requirements } = require('./wager-policy.cjs');
 
 const accountPattern = /^[a-f0-9]{64}$/;
 const orderPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const gameReserveAccount = createHash('sha256').update('ThunderDraw internal game reserve v1').digest('hex');
+const promoCodePattern = /^[A-Z0-9][A-Z0-9_-]{2,31}$/;
+const normalizePromoCode = code => String(code ?? '').trim().toUpperCase();
+const sevenDays = 7 * 24 * 60 * 60 * 1000;
 const kinds = new Set(['deposit', 'withdrawal', 'creator-cashout']);
 
 class CashLedgerError extends Error {}
@@ -57,6 +60,32 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       cents INTEGER NOT NULL CHECK(cents > 0),
       created_at INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_promo_codes (
+      code TEXT PRIMARY KEY,
+      cents INTEGER NOT NULL CHECK(cents > 0),
+      recent_deposit INTEGER NOT NULL CHECK(recent_deposit IN (0, 1)),
+      redemption_limit INTEGER CHECK(redemption_limit > 0),
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      disabled_at INTEGER
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_promo_claims (
+      code TEXT NOT NULL REFERENCES cash_promo_codes(code),
+      account TEXT NOT NULL,
+      cents INTEGER NOT NULL CHECK(cents > 0),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(code, account)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cash_promo_claims_account ON cash_promo_claims(account, created_at);
+    CREATE TABLE IF NOT EXISTS cash_tips (
+      sender TEXT NOT NULL,
+      id TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      cents INTEGER NOT NULL CHECK(cents > 0),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(sender, id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cash_tips_recipient ON cash_tips(recipient, created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS cash_deposit_amounts
       ON cash_orders (asset, destination_key, atomic_amount) WHERE kind = 'deposit';
     CREATE TABLE IF NOT EXISTS cash_manual (
@@ -192,6 +221,26 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     UNION ALL SELECT 1 FROM cash_orders
     WHERE account = ? AND kind = 'deposit' AND status = 'confirmed' AND cents >= ?
     LIMIT 1`);
+  const recentDeposit = db.prepare(`SELECT 1 FROM cash_manual
+    WHERE account = ? AND kind = 'deposit' AND status = 'approved' AND decided_at BETWEEN ? AND ?
+    UNION ALL SELECT 1 FROM cash_orders
+    WHERE account = ? AND kind = 'deposit' AND status = 'confirmed' AND confirmed_at BETWEEN ? AND ?
+    LIMIT 1`);
+  const getPromo = db.prepare('SELECT * FROM cash_promo_codes WHERE code = ?');
+  const insertPromo = db.prepare('INSERT INTO cash_promo_codes VALUES (?, ?, ?, ?, ?, ?, NULL)');
+  const disablePromo = db.prepare('UPDATE cash_promo_codes SET disabled_at = COALESCE(disabled_at, ?) WHERE code = ?');
+  const getPromoClaim = db.prepare('SELECT * FROM cash_promo_claims WHERE code = ? AND account = ?');
+  const addPromoClaim = db.prepare('INSERT INTO cash_promo_claims VALUES (?, ?, ?, ?)');
+  const countPromoClaims = db.prepare('SELECT COUNT(*) AS total FROM cash_promo_claims WHERE code = ?');
+  const listPromos = db.prepare(`SELECT p.*, (SELECT count(*) FROM cash_promo_claims c WHERE c.code=p.code) AS claims
+    FROM cash_promo_codes p ORDER BY created_at DESC, code`);
+  const listPromoClaims = db.prepare(`SELECT code, cents, created_at FROM cash_promo_claims
+    WHERE account = ? ORDER BY created_at DESC LIMIT 50`);
+  const getTip = db.prepare('SELECT * FROM cash_tips WHERE sender = ? AND id = ?');
+  const addTip = db.prepare('INSERT INTO cash_tips VALUES (?, ?, ?, ?, ?)');
+  const listTips = db.prepare(`SELECT cents, created_at, 'tip-sent' AS kind, 'sent' AS status FROM cash_tips WHERE sender = ?
+    UNION ALL SELECT cents, created_at, 'tip-received' AS kind, 'credited' AS status FROM cash_tips WHERE recipient = ?
+    ORDER BY created_at DESC LIMIT 50`);
   function bonusProgress(account) {
     const left = bonusRemaining(account);
     if (!left) return 100;
@@ -241,6 +290,89 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   function balance(account) {
     ensure(typeof account === 'string' && accountPattern.test(account), 'Invalid cash account ID.');
     return selectBalance.get(account) || { available: 0, reserved: 0 };
+  }
+
+  function addTurnover(account, wager) {
+    const prior = bonusRemaining(account);
+    const total = (prior ? Math.max(prior, getBonusCycle.get(account)?.total ?? 0) : 0) + wager;
+    ensure(Number.isSafeInteger(total), 'The wagering requirement exceeds the wallet limit.');
+    writeTurnover.run(account, prior + wager);
+    writeBonusCycle.run(account, total);
+  }
+
+  function creditPromotion(account, treasury, cents, wager, unavailable) {
+    ensure(treasury && treasury !== account, 'Configure the payout reserve before crediting a promotion.');
+    const funds = balance(account);
+    const reserve = balance(treasury);
+    ensure(reserve.available >= cents, unavailable);
+    ensure(Number.isSafeInteger(funds.available + cents), 'The reward exceeds the wallet limit.');
+    addTurnover(account, wager);
+    writeBalance.run(treasury, reserve.available - cents, reserve.reserved);
+    writeBalance.run(account, funds.available + cents, funds.reserved);
+    return funds.available + cents;
+  }
+
+  function transferTip({ sender, recipient, id, cents }) {
+    ensure(orderPattern.test(id || '') && Number.isSafeInteger(cents) &&
+      cents >= minTip && Number.isSafeInteger(cents * requirements.tip), 'Enter a valid tip of at least ' + dollars(minTip) + '.');
+    ensure(sender !== recipient && sender !== gameReserveAccount && recipient !== gameReserveAccount, 'Choose another player.');
+    return atomic(() => {
+      const from = balance(sender);
+      const prior = getTip.get(sender, id);
+      if (prior) {
+        ensure(prior.recipient === recipient && prior.cents === cents, 'This tip request was already used.');
+        return { balanceCents: from.available, replayed: true };
+      }
+      const remaining = bonusRemaining(sender);
+      ensure(!remaining, remaining ? dollars(remaining) + ' in qualifying wagers remains before you can send tips.' : '');
+      ensure(from.available >= cents, 'Your cash wallet balance is too low.');
+      const to = balance(recipient);
+      ensure(Number.isSafeInteger(to.available + cents), 'This tip exceeds the recipient’s wallet limit.');
+      addTurnover(recipient, cents * requirements.tip);
+      writeBalance.run(sender, from.available - cents, from.reserved);
+      writeBalance.run(recipient, to.available + cents, to.reserved);
+      addTip.run(sender, id, recipient, cents, now());
+      return { balanceCents: from.available - cents, replayed: false };
+    });
+  }
+  function managePromo({ code, actor, cents, requiresDeposit, limit, disable = false }) {
+    code = normalizePromoCode(code);
+    ensure(promoCodePattern.test(code), 'Use 3–32 letters, numbers, hyphens or underscores for the code.');
+    ensure(accountPattern.test(actor || ''), 'Invalid administrator account.');
+    return atomic(() => {
+      const current = getPromo.get(code);
+      if (disable) {
+        ensure(current, 'This promo code does not exist.');
+        disablePromo.run(now(), code);
+        return getPromo.get(code);
+      }
+      ensure(Number.isSafeInteger(cents) && cents > 0 && Number.isSafeInteger(cents * requirements.reward),
+        'Enter a valid promo amount.');
+      ensure(limit == null || Number.isSafeInteger(limit) && limit > 0, 'Enter a valid redemption limit.');
+      ensure(!current, 'This promo code already exists.');
+      insertPromo.run(code, cents, Number(Boolean(requiresDeposit)), limit ?? null, actor, now());
+      return getPromo.get(code);
+    });
+  }
+
+  function redeemPromo(account, code) {
+    code = normalizePromoCode(code);
+    ensure(promoCodePattern.test(code), 'Enter a valid promo code.');
+    return atomic(() => {
+      const promo = getPromo.get(code);
+      ensure(promo, 'This promo code is unavailable.');
+      const previous = getPromoClaim.get(code, account);
+      if (previous) return { cents: previous.cents, balanceCents: balance(account).available, replayed: true };
+      ensure(promo.disabled_at === null, 'This promo code is unavailable.');
+      ensure(!promo.redemption_limit || countPromoClaims.get(code).total < promo.redemption_limit, 'This promo code has reached its redemption limit.');
+      const at = now();
+      ensure(!promo.recent_deposit || recentDeposit.get(account, at - sevenDays, at, account, at - sevenDays, at),
+        'This code requires an approved deposit within the past seven days.');
+      const balanceCents = creditPromotion(account, gameReserveAccount, promo.cents, promo.cents * requirements.reward,
+        'This promo code is temporarily unavailable.');
+      addPromoClaim.run(code, account, promo.cents, at);
+      return { cents: promo.cents, balanceCents, replayed: false };
+    });
   }
 
   function moveGameReserve({ id, operator, direction, cents }) {
@@ -402,18 +534,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
         post(row, 'deposit', row.cents, 0, manualJournal);
         const bonus = getBonus.get(id);
         if (bonus) {
-          ensure(treasury && treasury !== row.account, 'Configure the payout reserve before approving a bonus.');
-          const funds = balance(row.account);
-          const reserve = balance(treasury);
-          const prior = bonusRemaining(row.account);
-          const remaining = prior + bonus.required;
-          const total = (prior ? Math.max(prior, getBonusCycle.get(row.account)?.total ?? 0) : 0) + bonus.required;
-          ensure(reserve.available >= bonus.cents, 'The reserve cannot cover this deposit bonus.');
-          ensure(Number.isSafeInteger(funds.available + bonus.cents) && Number.isSafeInteger(total), 'The bonus exceeds the wallet limit.');
-          writeBalance.run(treasury, reserve.available - bonus.cents, reserve.reserved);
-          writeBalance.run(row.account, funds.available + bonus.cents, funds.reserved);
-          writeTurnover.run(row.account, remaining);
-          writeBonusCycle.run(row.account, total);
+          creditPromotion(row.account, treasury, bonus.cents, bonus.required, 'The reserve cannot cover this deposit bonus.');
           markBonus.run(treasury, id);
         }
       } else if (status === 'sent') {
@@ -524,6 +645,9 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
     pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress, moveGameReserve,
+    managePromo, redeemPromo, listPromos: () => listPromos.all(),
+    promoHistory: account => listPromoClaims.all(account), transferTip,
+    tipHistory: account => listTips.all(account, account),
     hasApprovedDeposit: (account, cents) => Boolean(approvedDeposit.get(account, cents, account, cents)),
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,

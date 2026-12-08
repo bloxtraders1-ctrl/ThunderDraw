@@ -188,6 +188,19 @@ async function verifyGoogleCallback() {
 }
 
 async function run() {
+  const vip = require('./vip.cjs');
+  const { vipPage } = require('./vip-page.cjs');
+  const end = Date.UTC(2026, 11, 16);
+  assert.equal(vip.minimumVipDeposit(Date.UTC(2026, 11, 7, 23, 59)), 150000);
+  assert.equal(vip.minimumVipDeposit(Date.UTC(2026, 11, 8)), 75000);
+  assert.equal(vip.minimumVipDeposit(end - 1), 75000);
+  assert.equal(vip.minimumVipDeposit(end), 150000);
+  const eligibilityFixture = { deposits: [{ cents: 75000 }] };
+  assert.equal(vip.eligible(eligibilityFixture, end - 1), true);
+  assert.equal(vip.eligible(eligibilityFixture, end), false);
+  assert.deepEqual(vip.bountyTiers.slice(0, 2), [{ target: 5000000, reward: 25000 }, { target: 10000000, reward: 50000 }]);
+  assert.match(vipPage(null, {}, { now: end - 1 }), /VIP offer through 15 December/);
+  assert.doesNotMatch(vipPage(null, {}, { now: end }), /VIP offer through 15 December/);
   verifyWalletPopup();
   await verifyGoogleCallback();
   const unsafe = spawnSync(process.execPath, ['replay.cjs'], {
@@ -624,15 +637,39 @@ async function run() {
     { balanceCents: 0, cashBalanceCents: 0, reservedCents: 0 });
   assert.equal((await checked('/api/keno?mode=demo&session=' + randomUUID(), { headers: newHeaders })).balanceCents, 100000);
   assert.equal((await checked('/api/account/wallet', { headers: newHeaders })).balanceCents, 0);
+  const promoAdmin = { cookie: reserveCashier };
+  const promoWallet = await send('/en/wallet?tab=promo', { headers: newHeaders });
+  assert.match(promoWallet.text, /Deposit with bonus[\s\S]*?Promo Codes[\s\S]*?Claim code/);
+  const checkPromo = code => send('/auth/promo-code', { headers: newHeaders, body: { code } });
+  const promoSettings = { operation: 'promo-create', code: 'fixture-welcome', amount: '0.50', limit: '1' };
+  assert.equal((await send('/Noope-admin/action', { headers: newHeaders, body: promoSettings })).status, 404);
+  await checked('/Noope-admin/action', { headers: promoAdmin, body: promoSettings });
+  await checked('/Noope-admin/action', { headers: promoAdmin,
+    body: { operation: 'promo-create', code: 'fixture-deposit', amount: '0.25', recentDeposit: '1' } });
+  assert.equal((await checkPromo('fixture-deposit')).status, 409);
+  assert.equal((await checkPromo(' fixture-welcome ')).json().balanceCents, 50);
+  assert.equal((await checkPromo('FIXTURE-WELCOME')).json().replayed, true);
+  assert.equal((await send('/auth/promo-code', { headers: cashHeaders, body: { code: 'fixture-welcome' } })).status, 409);
+  const belowMinimum = await send(depositRoute, { headers: newHeaders, body: {
+    ...form, id: randomUUID(), amount: '4.99', reference: '0x' + '7'.repeat(64),
+  } });
+  assert.equal(belowMinimum.status, 409);
+  assert.match(belowMinimum.json().message, /below the minimum/);
   const newDepositId = randomUUID();
   await checked(depositRoute, { headers: newHeaders, body: {
     ...form, id: newDepositId, amount: '5', reference: '0x' + '7'.repeat(64),
   } });
   await checked('/Noope-admin/action', { headers: { cookie: reserveCashier },
     body: { operation: 'cash-approve', record: newDepositId } });
+  assert.equal((await checkPromo('fixture-deposit')).json().balanceCents, 575);
+  assert.equal((await checked('/api/account/wallet', { headers: newHeaders })).bonusRemaining, 375);
+  await checked('/Noope-admin/action', { headers: promoAdmin,
+    body: { operation: 'promo-disable', code: 'fixture-deposit' } });
+  assert.equal((await send('/auth/promo-code', { headers: cashHeaders, body: { code: 'fixture-deposit' } })).status, 409);
+  assert.match((await send('/en/wallet?tab=history', { headers: newHeaders })).text, /FIXTURE-WELCOME/);
   const newRoll = await checked('/api/limbo', { headers: await committed('limbo', newHeaders),
     body: { action: 'roll', id: randomUUID(), stake: 100, target: 200 } });
-  assert.equal(newRoll.cashBalanceCents, 400 + newRoll.round.payoutCents);
+  assert.equal(newRoll.cashBalanceCents, 475 + newRoll.round.payoutCents);
   const newId = JSON.parse(fs.readFileSync(path.join(accountsPath, 'profiles.json'), 'utf8'))
     .find(profile => profile.email === 'new-cash@example.invalid').id;
 
@@ -664,10 +701,31 @@ async function run() {
   await checked('/Noope-admin/action', { headers: { cookie: reserveCashier },
     body: { operation: 'cash-reject', record: partialId } });
   assert.equal(await cashBalance(), cleared.cashBalanceCents);
+
+  const vipOfferPage = await send('/en/vip', { headers: newHeaders });
+  assert.match(vipOfferPage.text, /A \$100 VIP bonus deposit adds a \$50 cash bonus and requires \$1,250/);
+  const tipPage = await send('/en/wallet?tab=tip', { headers: newHeaders });
+  assert.match(tipPage.text, /Received tips require 5× qualifying wagers/);
+  const recipientBeforeTip = await checked('/api/account/wallet', { headers: newHeaders });
+  const tip = { id: randomUUID(), username: 'New cash player', amount: '20.00' };
+  const sentTip = await checked('/auth/tip', { headers: cashHeaders, body: tip });
+  assert.equal(sentTip.balanceCents, cleared.cashBalanceCents - 2000);
+  assert.equal((await checked('/auth/tip', { headers: cashHeaders, body: tip })).replayed, true);
+  assert.equal((await send('/auth/tip', { headers: cashHeaders, body: { ...tip, amount: '21.00' } })).status, 409);
+  const recipientAfterTip = await checked('/api/account/wallet', { headers: newHeaders });
+  assert.equal(recipientAfterTip.balanceCents, recipientBeforeTip.balanceCents + 2000);
+  assert.equal(recipientAfterTip.bonusRemaining, recipientBeforeTip.bonusRemaining + 10000);
+  const blockedTipWithdrawal = await send(withdrawalRoute, { headers: newHeaders,
+    body: { method: withdrawal.method, address: withdrawal.address, amount: '15.00', id: randomUUID() } });
+  assert.equal(blockedTipWithdrawal.status, 409);
+  assert.match(blockedTipWithdrawal.json().message, /in qualifying wagers remains before withdrawal/);
+  assert.match((await send('/en/wallet?tab=history', { headers: newHeaders })).text, /Tip received/);
+  assert.match((await send('/en/wallet?tab=history', { headers: cashHeaders })).text, /Tip sent/);
   await stop();
   const played = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
   try {
-    assert.equal(played.balance(creator.id).available, cleared.cashBalanceCents);
+    assert.equal(played.balance(creator.id).available, cleared.cashBalanceCents - 2000);
+    assert.equal(played.bonusRemaining(newId), recipientAfterTip.bonusRemaining);
     assert.equal(played.bonusRemaining(creator.id), 0);
     assert.equal([creator.id, reserveId, newId, gameReserveAccount]
       .reduce((sum, id) => sum + played.balance(id).available, 0), 100011500);
