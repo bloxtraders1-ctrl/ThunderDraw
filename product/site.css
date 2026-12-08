@@ -362,3 +362,25 @@ body:has(> .td-site-footer) footer:not(.td-site-footer, dialog footer) { display
 }
 
 
+
+
+/* ThunderDraw: remove custom pack creation promotions and the home winners panel. */
+[data-testid="mystery-box-create-banner"],
+[data-testid="mystery-box-create-compact-actions"],
+a[href="/en/mystery-boxes/create"],
+a[href="/mystery-boxes/create"],
+section:has(> [data-testid="home-winner-grid"]) {
+  display: none !important;
+}
+
+/* The home payment-method showcase must only show cryptocurrency assets. */
+section[aria-label="Payment methods" i] > ul > li:not(
+  [title="Bitcoin" i], [title="BTC" i], [title="Ethereum" i], [title="ETH" i],
+  [title="USDT" i], [title^="USDT (" i], [title="USDC" i], [title^="USDC (" i],
+  [title="Solana" i], [title="SOL" i], [title="TRON" i], [title="TRX" i],
+  [title="Litecoin" i], [title="LTC" i], [title="Dogecoin" i], [title="DOGE" i],
+  [title="Ripple" i], [title="XRP" i], [title="BNB" i], [title="Binance Coin" i],
+  [title="Cardano" i], [title="ADA" i], [title="Crypto" i], [title="Cryptocurrency" i]
+) {
+  display: none !important;
+}

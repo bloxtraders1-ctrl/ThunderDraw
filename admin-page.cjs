@@ -3,7 +3,7 @@ const vip = require('./vip.cjs');
 
 const { randomUUID } = require('node:crypto');
 const { escapeHTML, credits } = require('./account-pages.cjs');
-const { accountPolicy, accountStatuses, limitLabels, accountRoles, accountRole } = require('./account-controls.cjs');
+const { accountPolicy, accountStatuses, limitLabels, accountRoles, accountRole, testerDemoDivisor } = require('./account-controls.cjs');
 const { reviewFlags } = require('./review-flags.cjs');
 const { racePage } = require('./race-page.cjs');
 const { streamerTerms } = require('./streamer.cjs');
@@ -11,11 +11,7 @@ const { minimumClaimTurnover } = require('./streamer-funding.cjs');
 const { depositAddresses } = require('./wallet-deposit.cjs');
 
 const adminRoute = '/Noope-admin';
-const hosted = process.env.RENDER === 'true' || Boolean(process.env.THUNDERDRAW_PUBLIC_ORIGIN);
-const configuredAdminIds = (process.env.THUNDERDRAW_ADMIN_IDS || '').split(',').map(id => id.trim().toLowerCase());
-const adminIds = new Set(configuredAdminIds.filter(id => /^[a-f0-9]{64}$/.test(id)));
-const stagingAdminId = !hosted && !adminIds.size ? process.env.THUNDERDRAW_STAGING_ADMIN_ID : '';
-if (/^[a-f0-9]{64}$/.test(stagingAdminId ?? '')) adminIds.add(stagingAdminId);
+const stagingAdminId = process.env.THUNDERDRAW_STAGING_ADMIN_ID || '';
 const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 const accountCode = id => id.slice(0, 12).toUpperCase();
 const readableDate = value => Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? dateFormat.format(value) : '—';
@@ -47,7 +43,7 @@ const noticeText = {
 const flagTypes = { address: 'Shared withdrawal address', ip: 'Shared sign-in IP', deposit: 'Repeated deposit TXID' };
 
 function isAdmin(requester, listAccounts) {
-  return Boolean(requester && adminIds.has(requester.id) && listAccounts().some(account => account.id === requester.id));
+  return Boolean(requester && /^[a-f0-9]{64}$/.test(stagingAdminId) && requester.id === stagingAdminId && listAccounts().some(account => account.id === requester.id));
 }
 
 function copyField(label, value) {
@@ -118,7 +114,7 @@ function cashierPage(deposits, withdrawals, queue) {
 }
 
 function userDetail(account, actor) {
-  const { status, limits } = accountPolicy(account.wallet);
+  const { status, limits = {} } = accountPolicy(account.wallet);
   const role = accountRole(account.wallet);
   const bounty = vip.currentBounty(account.wallet, Date.now());
   return `<section class="td-admin-section">
@@ -129,13 +125,13 @@ function userDetail(account, actor) {
         ${hidden('operation', 'controls')}${hidden('member', account.id)}
         <label>Role<select name="accountRole">${Object.entries(accountRoles).map(([key, label]) =>
           `<option value="${key}"${key === role ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
-        <p>All roles use the same odds in games and previews.</p>
+        <p>All roles use standard paid odds and can earn race prizes. Tester demo odds are ${100 / testerDemoDivisor}% of standard in Coinflip and pack previews.</p>
         <label>Account status<select name="accountStatus">${Object.entries(accountStatuses)
           .filter(([key]) => actor !== account.id || key === 'active')
           .map(([key, label]) => `<option value="${key}"${key === status ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
         <p>Under review and banned accounts cannot play or make new wallet requests. Limits are in USD. Leave blank for no limit. Daily limits reset at midnight UTC.</p>
         <div class="td-admin-limit-fields">${Object.entries(limitLabels).map(([key, label]) =>
-          `<label>${label}<input type="number" name="${key}" min="0" max="1000000" step="0.01" value="${limits[key] == null ? '' : (limits[key] / 100).toFixed(2)}"></label>`).join('')}</div>
+          `<label>${label}<input type="number" name="${key}" min="0" max="1000000" step="0.01" value="${limits?.[key] == null ? '' : (limits[key] / 100).toFixed(2)}"></label>`).join('')}</div>
         <button class="td-admin-primary">Save controls</button>
       </form>
       <form method="post" action="${adminRoute}/action">
@@ -162,7 +158,7 @@ function userDetail(account, actor) {
         <h3>Manual bounty credit</h3>${hidden('operation', 'vip-bounty')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
         <label>Amount (USD)<input name="bounty" type="number" min=".01" max="10000" step=".01" required></label>
         <button class="td-admin-secondary">Credit wager bounty</button>
-      </form>` : `<p>VIP eligibility requires a single approved deposit of ${dollars(vip.minimumVipDeposit())} or more.</p>`}
+      </form>` : '<p>VIP eligibility requires a single approved deposit of $1,500 or more.</p>'}
     </div>
   </section>`;
 }
@@ -323,18 +319,18 @@ function streamerQueue(entries, member, now) {
     <section class="td-admin-section"><h2>Cashout and leaderboard review</h2>${reviews.join('') || '<p>No streamer requests to review.</p>'}</section>`;
 }
 
-function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue, promoCodes }) {
+function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {} }) {
   const entries = [...accounts].sort((a, b) => b.createdAt - a.createdAt);
   const deposits = entries.flatMap(account => (account.wallet.depositClaims || []).map(claim => ({ ...claim, account })));
   const withdrawals = entries.flatMap(account => (account.wallet.cartTransactions || [])
     .filter(transaction => transaction.action === 'withdraw').map(transaction => ({ ...transaction, account })));
   const now = Date.now();
   const flags = reviewFlags(entries, now);
-  const tabs = { overview: 'Overview', cashier: 'Cashier', 'promo-codes': 'Promo codes', users: 'Users', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
+  const tabs = { overview: 'Overview', cashier: 'Cashier', users: 'Users', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
     flags: 'Flags', race: 'Races', activity: 'Admin Activity' };
   const tab = Object.hasOwn(tabs, params.get('tab')) ? params.get('tab') : 'overview';
   const counters = {
-    cashier: cashQueue?.count ?? (deposits.filter(record => record.status === 'pending').length + withdrawals.filter(record => record.status === 'pending').length),
+    cashier: deposits.filter(record => record.status === 'pending').length + withdrawals.filter(record => record.status === 'pending').length,
     streamers: entries.reduce((sum, entry) => {
       const streamer = entry.wallet.streamer;
       const board = streamer?.campaign;
@@ -352,8 +348,7 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
     case 'flags': content = flagsPage(flags, params.get('kind')); break;
     case 'race': content = racePage(entries, raceJournal, { ...race, week: params.get('week'), now: Date.now(), admin: adminRoute }); break;
     case 'activity': content = auditPage(entries); break;
-    case 'promo-codes': content = promoCodes; break;
-    case 'cashier': content = cashQueue?.html ?? cashierPage(deposits, withdrawals, params.get('queue')); break;
+    case 'cashier': content = cashierPage(deposits, withdrawals, params.get('queue')); break;
     default: content = `<section class="td-admin-section"><h2>Overview</h2><div class="td-admin-overview">
       ${[['cashier', 'Cashier reviews', counters.cashier], ['streamers', 'Streamer reviews', counters.streamers],
         ['users', 'Player accounts', entries.length], ['flags', 'Review flags', counters.flags]].map(([key, label, value]) =>
