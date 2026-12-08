@@ -2228,7 +2228,7 @@ const server = http.createServer(async (req,res) => {
     const createBattle = req.method === 'POST' && remote.host === apiHost && remote.pathname === '/api/fight/save';
     const rollUpgrade = req.method === 'POST' && route === '/api/upgrader/roll';
     const flipCoin = req.method === 'POST' && route === '/api/coinflip';
-    if ((createBattle || rollUpgrade || flipCoin) && if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403,'application/json',JSON.stringify({message:'Open the localhost page first.'}));
+  if ((createBattle || rollUpgrade || flipCoin) && false) return send(403,'application/json',JSON.stringify({message:'Open the localhost page first.'}));
     if (!['GET','HEAD'].includes(req.method) && !createBattle && !rollUpgrade && !flipCoin && !(req.method === 'POST' && remote.pathname === '/api/box/list')) {
       return send(403,'application/json',JSON.stringify({ code:403, message:'Live actions are unavailable in capture replay.' }));
     }
