@@ -812,8 +812,9 @@ async function run() {
     assert.equal([creator.id, reserveId, newId, gameReserveAccount]
       .reduce((sum, id) => sum + played.balance(id).available, 0), 100011500);
   } finally { played.close(); }
-  // Take the launch snapshot after real ledger activity exists in this disposable fixture.
-  env.THUNDERDRAW_RESET_LAUNCH_HISTORY = '1';
+  // Simulate upgrading an existing service that has no launch marker yet.
+  assert.equal(fs.existsSync(path.join(accountsPath, 'launch-history-start.json')), true);
+  fs.unlinkSync(path.join(accountsPath, 'launch-history-start.json'));
   await start(customOrigin);
   const signInFixture = async (email, password, recovery) => {
     let response = await send('/auth/signin', { headers: { cookie: '' }, body: { email, password } });
@@ -832,6 +833,11 @@ async function run() {
   const lobby = await checked(lobbyRoute + '?page=1', { headers: { cookie: '' } });
   assert.deepEqual(lobby.data.data, []);
   assert.equal(lobby.data.total, 0);
+  assert.deepEqual((await checked(lobbyRoute + '?page=2', { headers: { cookie: '' } })).data.data, []);
+  assert.equal((await send('/en/case-battles/d662f1ea-a506-4b35-b2fd-e0095df84022', { headers: { cookie: '' } })).status, 404);
+  const chatScript = await send('/_local/live-chat.js');
+  assert.doesNotMatch(chatScript.text, /td-chat-time|time\.format\(message\.timestamp\)/);
+  assert.match(chatScript.text, /row\.dataset\.timestamp = String\(message\.timestamp\)/);
   for (const endpoint of ['/api/box/record2', '/api/fight/bestRecord']) {
     assert.deepEqual((await checked('/_saved/apiv1.sharkdraw.com' + endpoint, { headers: { cookie: '' } })).data, []);
   }
@@ -856,7 +862,6 @@ async function run() {
   const newLaunchBattle = await checked('/_saved/apiv1.sharkdraw.com/api/fight/save', { headers: operatorHeaders,
     body: { 'boxs[0]': 3, num: 2, person_team: 0, mode: 0, fast: 0, type: 0, finally: 0 } });
   await stop();
-  delete env.THUNDERDRAW_RESET_LAUNCH_HISTORY;
   await start(customOrigin);
   operatorHeaders.cookie = await signInFixture(reserveEmail, reservePassword, restartRecovery);
   const current = await checked('/api/limbo', { headers: operatorHeaders });

@@ -116,7 +116,6 @@
   const mutesButton = find('.td-chat-mutes-button');
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-  const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
   const joinedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
   const money = cents => currency.format(cents / 100);
   const proposalLink = id => '/en/case-battles?proposal=' + encodeURIComponent(id);
@@ -338,11 +337,9 @@
     const row = element('li', message.rain ? 'td-chat-drop' : message.rainTip || message.playerTip ? 'td-chat-tip'
       : message.battle ? 'td-chat-battle' : 'td-chat-line');
     row.dataset.id = message.id;
-    const when = element('time', 'td-chat-time', time.format(message.timestamp));
-    when.dateTime = new Date(message.timestamp).toISOString();
     if (message.rain) {
       const heading = element('div', 'td-chat-drop-heading');
-      heading.append(element('strong', '', 'Rain paid'), when);
+      heading.append(element('strong', '', 'Rain paid'));
       const result = element('div', 'td-chat-rain-result');
       const summary = element('div', 'td-chat-rain-breakdown');
       summary.append(element('span', '', message.rain.count + (message.rain.count === 1 ? ' player paid' : ' players paid')));
@@ -369,7 +366,7 @@
       row.dataset.rainTip = String(Boolean(message.rainTip));
       const detail = element('div', 'td-chat-tip-detail');
       const heading = element('div', 'td-chat-message-head');
-      heading.append(identityFor(tip.author, tip.profile), when);
+      heading.append(identityFor(tip.author, tip.profile));
       const receipt = element('div', 'td-chat-tip-receipt');
       const target = element('div', 'td-chat-tip-target');
       if (tip.recipient) {
@@ -381,7 +378,7 @@
     } else if (message.battle) {
       const setup = message.battle;
       const header = element('div', 'td-chat-drop-heading');
-      header.append(element('strong', '', setup.win ? 'Battle win' : 'Battle suggestion'), when);
+      header.append(element('strong', '', setup.win ? 'Battle win' : 'Battle suggestion'));
       const summary = element('p', '', [setup.mode, setup.format, setup.rounds + (setup.rounds === 1 ? ' round' : ' rounds')].filter(Boolean).join(' · '));
       const details = element('div', 'td-chat-battle-details');
       details.append(identityFor(setup.caller, setup.profile));
@@ -412,7 +409,7 @@
       const avatar = avatarFor(message.author, message.profile);
       const body = element('div', 'td-chat-message-body');
       const heading = element('div', 'td-chat-message-head');
-      heading.append(identityFor(message.author, message.profile), when);
+      heading.append(identityFor(message.author, message.profile));
       if (moderator) {
         if (message.author === 'Private player' && !message.profile) {
           const moderate = element('button', 'td-chat-moderate', 'Moderate');

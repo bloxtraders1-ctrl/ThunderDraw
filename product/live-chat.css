@@ -75,7 +75,6 @@
 .td-chat-message-head, .td-chat-drop-heading { display: flex; align-items: baseline; gap: 6px; }
 .td-chat-message-head strong, .td-chat-shares span { min-width: 0; overflow-wrap: anywhere; }
 .td-chat-message-head strong { font-size: 13px; }
-.td-chat-time { margin-inline-start: auto; color: #9eb2c4; font-size: 11px; white-space: nowrap; }
 .td-chat-message-body { min-width: 0; }
 .td-chat-message-body p {
   width: fit-content;
@@ -591,7 +590,6 @@ button.td-chat-author-name:hover { color: var(--chat-accent, #a1def2); text-deco
   line-height: 1.2;
 }
 .td-chat-role[data-role="admin"] { background: #3b3024; color: #efcea0; }
-.td-chat-time { padding-inline-start: 8px; color: var(--chat-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .td-chat-message-body p {
   margin-top: 4px;
   color: var(--chat-secondary);

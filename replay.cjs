@@ -147,8 +147,10 @@ function initializeClock(file) {
 const raceEpoch = initializeClock(raceClockFile);
 const monthlyRaceEpoch = initializeClock(path.join(accountsDirectory, 'monthly-race-start.json'));
 const launchHistoryFile = path.join(accountsDirectory, 'launch-history-start.json');
-const launchHistoryStart = process.env.THUNDERDRAW_RESET_LAUNCH_HISTORY === '1' || fs.existsSync(launchHistoryFile)
+// Hosted launches establish this once on the Render disk. Reuse any existing cutoff.
+const launchHistoryStart = hostedDemoOnly || process.env.THUNDERDRAW_RESET_LAUNCH_HISTORY === '1' || fs.existsSync(launchHistoryFile)
   ? initializeClock(launchHistoryFile) : 0;
+const hideCapturedBattles = hostedDemoOnly || Boolean(launchHistoryStart);
 const showHistoryDate = date => !launchHistoryStart || (Number.isFinite(date) && date >= launchHistoryStart);
 
 function visibleGameHistory(state, hideLastRound = false) {
@@ -2704,8 +2706,9 @@ const server = http.createServer(async (req,res) => {
       return send(403,'application/json',JSON.stringify({message:'Open the localhost room first.'}));
     }
     const roomId = url.pathname.match(/^\/en\/case-battles\/([a-f0-9-]{36})$/)?.[1];
-    if (roomId && localBattles.find(roomId) && req.method === 'GET') {
-      if (!canViewBattle(localBattles.find(roomId), account)) return send(404, 'text/plain', 'Battle not found.');
+    const localRoom = roomId && localBattles.find(roomId);
+    if (roomId && (localRoom || hideCapturedBattles) && req.method === 'GET') {
+      if (!canViewBattle(localRoom, account)) return send(404, 'text/plain', 'Battle not found.');
       if (url.searchParams.has('_rsc') || req.headers.rsc === '1') return send(404,'text/plain','Open the local room document.');
       return send(200,'text/html; charset=utf-8',battlePage());
     }
@@ -2953,11 +2956,14 @@ const server = http.createServer(async (req,res) => {
     const home = remote.origin === original && remote.pathname === '/en';
     const entry = records[[req.method,home ? original + '/en' : remote.href,variant,digest].join(' ')];
     if(variant==='rsc' && !entry && req.headers['next-router-prefetch'])return send(204,'text/plain','');
-    if(remote.pathname==='/api/fight/list' && remote.host===apiHost && (launchHistoryStart || activityReset || Number(remote.searchParams.get('page')||1)===1)){
-      const firstPage = Number(remote.searchParams.get('page') || 1) === 1;
-      const list=JSON.parse(read(listEntry));
-      if (launchHistoryStart || activityReset) list.data.data = [];
-      const localRows=(firstPage ? visibleBattles().filter(publicBattle) : []).map(room=>{
+    if (remote.pathname === '/api/fight/list' && remote.host === apiHost &&
+        (hideCapturedBattles || activityReset || Number(remote.searchParams.get('page') || 1) === 1)) {
+      const page = Number(remote.searchParams.get('page') || 1);
+      const firstPage = page === 1;
+      const list = JSON.parse(read(listEntry));
+      const rooms = visibleBattles().filter(publicBattle);
+      if (hideCapturedBattles || activityReset) list.data.data = [];
+      const localRows = (firstPage ? rooms : []).map(room => {
         const {id,config,result,createdAt,bots=[]}=room;
         const picked=config.ids.map(id=>displayById.get(String(id)));
         const n=formats[config.format].flat().reduce((a,b)=>a+b,0);
@@ -2976,17 +2982,17 @@ const server = http.createServer(async (req,res) => {
         row.boxs_cover=Object.fromEntries(Object.entries(row.boxs_cover).map(([id,cover])=>[id,displayById.get(id)?.cover ?? cover]));
       }
       list.data.data.unshift(...localRows);
-      if (launchHistoryStart) {
+      if (hideCapturedBattles) {
         const count = localRows.length;
-        Object.assign(list.data, { current_page: firstPage ? 1 : Number(remote.searchParams.get('page')), last_page: 1,
-          from: count ? 1 : null, to: count || null, total: visibleBattles().filter(publicBattle).length,
+        Object.assign(list.data, { current_page: Number.isSafeInteger(page) && page > 0 ? page : 1, last_page: 1,
+          from: count ? 1 : null, to: count || null, total: rooms.length,
           next_page_url: null, prev_page_url: null, links: [], t1: 0, t2: 0 });
         list.data.last_page_url = list.data.first_page_url;
       }
       return json(list);
     }
     if (variant==='rsc' && !entry && req.method==='GET') return send(204,'text/plain','');
-    if (launchHistoryStart && remote.host === apiHost && ['/api/box/record2', '/api/fight/bestRecord'].includes(remote.pathname)) {
+    if (hideCapturedBattles && remote.host === apiHost && ['/api/box/record2', '/api/fight/bestRecord'].includes(remote.pathname)) {
       return json({ code: 100000, message: '', data: [] });
     }
     if (entry) {
@@ -3030,6 +3036,7 @@ const server = http.createServer(async (req,res) => {
         }
         if (entry.type.includes('text/html')) {
           const room = recordedRooms.find(room => remote.pathname === '/en/case-battles/' + room.uuid);
+          if (room && hideCapturedBattles) return send(404, 'text/plain', 'Battle not found.');
           data = room ? roomArchive(data,room) : data.replace('<head>','<head>'+nav+(remote.pathname.endsWith('/create') ? battleCreateAssets(account) : ''));
         }
       }

@@ -46,6 +46,6 @@ Cash tips are available in **Wallet → Tipping**. A received tip adds 5× its a
 
 ## Clear pre-launch player histories
 
-In Render Environment, set `THUNDERDRAW_RESET_LAUNCH_HISTORY=1` when you deploy the launch build. The first startup records a cutoff on the persistent data disk. The lobby, pack opening proof feed, and player history views then show activity from the cutoff onward. The same cutoff is reused on every restart. You can remove the variable after the first successful deploy.
+The first hosted startup records a launch cutoff on the persistent data disk if there is no existing cutoff. The lobby, pack opening proof feed, and player history views show activity from the cutoff onward. Later restarts reuse the same cutoff. Hosted battle and live-drop feeds exclude archived replay data. For a local replay, set `THUNDERDRAW_RESET_LAUNCH_HISTORY=1` when you want to set that cutoff.
 
 The cutoff leaves payment history, cash balances, unsettled games, wagering progress, and stored settlement records intact. Account owners can still open their earlier completed battle links directly.
