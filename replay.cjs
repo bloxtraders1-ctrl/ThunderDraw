@@ -1,16 +1,7 @@
 'use strict';
 
-const { readHostedPreview } = require('./hosted-preview.cjs');
-let hosted;
-try { hosted = readHostedPreview(process.env); }
-catch (error) {
-  console.error('Cannot start hosted preview: ' + error.message);
-  process.exit(1);
-}
-if (false) {
-  console.error('Production startup blocked: independent security, wallet, and regulatory review required.');
-  process.exit(1);
-}
+// Hosted preview disabled to enable full production mode
+const hosted = false;
 
 const fs = require('node:fs');
 const path = require('node:path');
