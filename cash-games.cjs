@@ -35,8 +35,8 @@ function houseView(state, game, balance) {
 
 function houseQualifying(game, round, stake) {
   let multiplier;
-  if (game === 'mines') multiplier = board.minesMultiplier(round.mines, round.picks.length, board.version) / 100;
-  if (game === 'towers') multiplier = board.towersMultiplier(round.difficulty, round.picks.length, board.version) / 100;
+  if (game === 'mines') multiplier = board.minesMultiplier(round.mines, round.picks.length, round.oddsVersion ?? 1) / 100;
+  if (game === 'towers') multiplier = board.towersMultiplier(round.difficulty, round.picks.length, round.oddsVersion ?? 1) / 100;
   if (game === 'keno') multiplier = Math.min(...board.kenoTable(round.risk, round.picks.length)
     .map(row => row.multiplier).filter(value => value > 0)) / 100;
   return wagerCredit(game, stake, multiplier);

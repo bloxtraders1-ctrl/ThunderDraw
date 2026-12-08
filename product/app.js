@@ -829,9 +829,13 @@ async function coinflip() {
     : '<img class="cf-rain" src="/_local/coinflip-rain.webp" alt="" draggable="false">';
   let state = await request('/api/coinflip');
   const demoStartingBalanceCents = state.demoStartingBalanceCents;
-  const { levels, legacyLevels = levels, maxStake, multiplierScale } = state.settings;
+  const { levels, legacyLevels = levels, priorLevels = levels, maxStake, multiplierScale } = state.settings;
   const multiplierLabel = value => window.tdOriginals.multiplierLabel(value / multiplierScale);
-  const levelsFor = round => round && !round.oddsVersion ? legacyLevels : levels;
+  const levelsFor = round => {
+    if (!round) return levels;
+    if (!round.oddsVersion) return legacyLevels;
+    return round.oddsVersion === 2 ? priorLevels : levels;
+  };
   const ladderMarkup = list => list.map((level, index) => `<li data-level="${index + 1}">
     <span>Flip ${index + 1}</span><b>${multiplierLabel(level.multiplier)}</b>
   </li>`).join('');

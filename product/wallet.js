@@ -204,6 +204,7 @@
       const deposit = form.dataset.manualWalletForm === 'deposit';
       const status = form.closest('[data-wallet-view]').querySelector('[data-manual-wallet-status]');
       button.disabled = true;
+      if (!deposit) form.setAttribute('data-withdraw-busy', '');
       status.textContent = 'Submitting…';
       status.removeAttribute('data-error');
       try {
@@ -232,7 +233,11 @@
         status.setAttribute('data-error', '');
         status.textContent = error.message || 'Could not submit the request.';
       } finally {
-        button.disabled = !deposit && Number(form.elements.amount.max) < Number(form.elements.amount.min);
+        if (deposit) button.disabled = false;
+        else {
+          form.removeAttribute('data-withdraw-busy');
+          void readWallet();
+        }
       }
       return;
     }
@@ -305,9 +310,11 @@
         for (const rate of document.querySelectorAll('[data-cash-wager-rate]')) {
           rate.textContent = (wallet.bonusProgress ?? 100) + '%';
         }
+        for (const notice of document.querySelectorAll('[data-wallet-deposit-required]')) notice.hidden = wallet.hasApprovedDeposit;
         for (const form of document.querySelectorAll('[data-manual-wallet-form="withdraw"]')) {
           form.elements.amount.max = (wallet.cashBalanceCents / 100).toFixed(2);
-          form.querySelector('button[type="submit"]').disabled = Boolean(required ||
+          form.querySelector('button[type="submit"]').disabled = Boolean(!wallet.hasApprovedDeposit || required ||
+            form.hasAttribute('data-withdraw-busy') ||
             wallet.cashBalanceCents < Number(form.dataset.minimumWithdrawal));
         }
       }

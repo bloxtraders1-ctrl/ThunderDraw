@@ -141,6 +141,7 @@ async function ledger() {
     assert.equal(book.balance(other).available, 0);
 
     const payout = { ...ethQuote, id: randomUUID(), account, cents: 1800, kind: 'withdrawal' };
+    assert.throws(() => book.issue({ ...payout, id: randomUUID(), account: other }), /An approved deposit is required/);
     assert.equal(book.issue(payout).status, 'pending');
     assert.equal(book.issue(payout).id, payout.id);
     assert.equal(book.balance(account).available, 1200);

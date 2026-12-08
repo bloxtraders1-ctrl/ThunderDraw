@@ -26,7 +26,7 @@ Run `npm test`. The hosted test exercises all cash games, demo isolation, deposi
 
 ## Wallet popup and cashier testing
 
-Open the Wallet using the balance button in the header. The Withdraw tab accepts a specific USD amount, shows wagering progress, and reserves only that withdrawal amount. The current limits are $5 for a standard deposit and $15 for a withdrawal.
+Open the Wallet using the balance button in the header. The Withdraw tab accepts a specific USD amount, shows wagering progress, and reserves only that withdrawal amount. The current limits are $5 for a standard deposit and $15 for a withdrawal. A player must have at least one approved or confirmed deposit to request a withdrawal.
 
 The configured reserve operator can review their own requests when it is also signed in as an administrator with MFA. Other accounts still require a different cashier. Reserve funds already set aside for active games cannot be withdrawn. The tests use disposable balances and synthetic transaction IDs.
 

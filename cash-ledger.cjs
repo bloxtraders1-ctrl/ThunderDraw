@@ -221,6 +221,8 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     UNION ALL SELECT 1 FROM cash_orders
     WHERE account = ? AND kind = 'deposit' AND status = 'confirmed' AND cents >= ?
     LIMIT 1`);
+  const hasApprovedDeposit = (account, cents = 1) => Boolean(approvedDeposit.get(account, cents, account, cents));
+  const checkWithdrawalDeposit = account => ensure(hasApprovedDeposit(account), 'An approved deposit is required before you can withdraw.');
   const recentDeposit = db.prepare(`SELECT 1 FROM cash_manual
     WHERE account = ? AND kind = 'deposit' AND status = 'approved' AND decided_at BETWEEN ? AND ?
     UNION ALL SELECT 1 FROM cash_orders
@@ -423,6 +425,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
           prior.ends_at === until, 'The order ID is already in use.');
         return prior;
       }
+      if (kind === 'withdrawal') checkWithdrawalDeposit(account);
       const from = Math.floor(now() / 1000) * 1000 + 1000;
       const expected = normalizedQuote({ asset, address, source, atomicAmount, from, until });
       if (kind === 'deposit') {
@@ -503,6 +506,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
           savedBonus?.cents === bonus?.cents && savedBonus?.required === bonus?.requiredCents, 'That request ID is already in use.');
         return old;
       }
+      if (!deposit) checkWithdrawalDeposit(account);
       ensure(countManual.get(account, kind).total < 10, 'Finish existing requests before submitting another.');
       if (deposit) ensure(!pendingReference.get(account, tx.key) && !getSettledReference.get(tx.key) && !selectChainKey.get(tx.key), 'This transaction has already been submitted.');
       if (!deposit && requireFullBalance) ensure(funds.available === cents, 'Your available cash changed. Review the amount and submit again.');
@@ -648,7 +652,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     managePromo, redeemPromo, listPromos: () => listPromos.all(),
     promoHistory: account => listPromoClaims.all(account), transferTip,
     tipHistory: account => listTips.all(account, account),
-    hasApprovedDeposit: (account, cents) => Boolean(approvedDeposit.get(account, cents, account, cents)),
+    hasApprovedDeposit,
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,
     })), close: () => db.close() };

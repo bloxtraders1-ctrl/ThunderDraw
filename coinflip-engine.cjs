@@ -10,11 +10,13 @@ const legacyLevels = Array.from({ length: 11 }, (_, index) => ({
   multiplier: Math.min(195 * 2 ** index, 102_400),
   denominator: 2 ** (index + 1),
 }));
-const levels = legacyLevels.slice(0, 10).map((level, index) => ({
-  multiplier: returnUnits / 50 * 2 ** index,
+const priorLevels = legacyLevels.slice(0, 10);
+const levels = priorLevels.map(level => ({
+  multiplier: returnUnits / 100 * level.denominator,
   denominator: level.denominator,
 }));
-const settings = { levels, legacyLevels, maxStake, multiplierScale };
+const oddsVersion = 3;
+const settings = { levels, legacyLevels, priorLevels, oddsVersion, maxStake, multiplierScale };
 
 function state(wallet) {
   return {
@@ -44,7 +46,8 @@ function applyPlay(wallet, play, divisor = 1, settle, openingFunding, draw = ran
   if (opening && tracksBalance && !openingFunding && wallet.balanceCents < play.stake) {
     return { error: 'Your play balance is too low for this stake.' };
   }
-  const schedule = opening || game.active.oddsVersion === 2 ? levels : legacyLevels;
+  const version = opening ? oddsVersion : game.active.oddsVersion;
+  const schedule = version === oddsVersion ? levels : version === 2 ? priorLevels : legacyLevels;
 
   let round;
   if (play.action === 'cashout') {
@@ -67,7 +70,7 @@ function applyPlay(wallet, play, divisor = 1, settle, openingFunding, draw = ran
       status: !won ? 'lost' : hits === schedule.length ? 'paid' : 'active',
       date: Date.now(),
     };
-    if (schedule === levels) round.oddsVersion = 2;
+    if (version) round.oddsVersion = version;
   }
 
   const funding = opening ? openingFunding : game.active.funding;

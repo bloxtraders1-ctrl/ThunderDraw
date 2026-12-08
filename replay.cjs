@@ -226,6 +226,7 @@ function cashWalletFields(accountId) {
 
 function cashWalletOptions(account) {
   return { bonusAvailable: cashPlayReady(), promoAvailable: Boolean(cashLedger),
+    hasApprovedDeposit: Boolean(cashLedger?.hasApprovedDeposit(account.id)),
     bonusRemaining: cashLedger?.bonusRemaining(account.id) ?? 0, bonusProgress: cashLedger?.bonusProgress(account.id) ?? 100 };
 }
 
@@ -2350,6 +2351,7 @@ const server = http.createServer(async (req,res) => {
         const funds = cashLedger.balance(account.id);
         const bonusRemaining = cashLedger.bonusRemaining(account.id);
         return json({ balanceCents: funds.available, cashBalanceCents: funds.available, reservedCents: funds.reserved,
+          hasApprovedDeposit: cashLedger.hasApprovedDeposit(account.id),
           ...(bonusRemaining && { bonusRemaining, bonusProgress: cashLedger.bonusProgress(account.id) }) });
       }
       const wallet = readLocalWallet(walletPath);

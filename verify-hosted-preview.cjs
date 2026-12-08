@@ -419,9 +419,22 @@ async function run() {
     receivingAddress: env.DEPOSIT_USDT_ERC20_ADDRESS, amount: '25', reference: '0x' + 'a'.repeat(64) };
   assert.match((await cashWallet()).text, /data-deposit-currency/);
   assert.match((await cashWallet()).text, /data-wallet-balance>0\.00/);
-  assert.equal((await send(withdrawalRoute, { headers: playerHeaders, body: { ...withdrawal, id: randomUUID() } })).status, 409);
+  const withdrawWithoutDeposit = async () => {
+    const response = await send(withdrawalRoute, { headers: playerHeaders, body: { ...withdrawal, id: randomUUID() } });
+    assert.equal(response.status, 409);
+    assert.match(response.json().message, /An approved deposit is required/);
+    const page = await cashWallet('withdraw');
+    assert.match(page.text, /data-wallet-deposit-required>An approved deposit/);
+    assert.match(page.text, /type="submit" disabled>Request withdrawal/);
+  };
+  await withdrawWithoutDeposit();
   assert.equal((await send(depositRoute, { headers: { ...playerHeaders, origin: 'https://outside.invalid' }, body: form })).status, 403);
+  const rejectedDeposit = { ...form, id: randomUUID(), reference: '0x' + 'c'.repeat(64) };
+  assert.equal((await send(depositRoute, { headers: playerHeaders, body: rejectedDeposit })).json().status, 'pending');
+  assert.equal((await act('cash-reject', rejectedDeposit.id)).json().status, 'rejected');
+  await withdrawWithoutDeposit();
   assert.equal((await send(depositRoute, { headers: playerHeaders, body: form })).json().status, 'pending');
+  await withdrawWithoutDeposit();
   assert.equal((await send(depositRoute, { headers: playerHeaders, body: { ...form, id: randomUUID() } })).status, 409);
   assert.match((await cashWallet()).text, /data-wallet-balance>0\.00/);
   const duplicateForm = { ...form, id: randomUUID() };
@@ -436,7 +449,7 @@ async function run() {
   assert.equal((await act('cash-approve', form.id)).json().status, 'approved');
   assert.match((await cashWallet('withdraw')).text, /data-wallet-balance>25\.00/);
   assert.deepEqual((await send('/api/account/wallet', { headers: playerHeaders })).json(),
-    { balanceCents: 2500, cashBalanceCents: 2500, reservedCents: 0 });
+    { balanceCents: 2500, cashBalanceCents: 2500, reservedCents: 0, hasApprovedDeposit: true });
   const firstWithdrawal = randomUUID();
   assert.deepEqual((await send(withdrawalRoute, { headers: playerHeaders, body: { ...withdrawal, id: firstWithdrawal } })).json(),
     { id: firstWithdrawal, status: 'pending', available: 0, reserved: 2500 });
@@ -634,7 +647,7 @@ async function run() {
   assert.equal(newPlayer.status, 200, newPlayer.text);
   const newHeaders = { cookie: newPlayer.headers['set-cookie'][0].split(';')[0] };
   assert.deepEqual(await checked('/api/account/wallet', { headers: newHeaders }),
-    { balanceCents: 0, cashBalanceCents: 0, reservedCents: 0 });
+    { balanceCents: 0, cashBalanceCents: 0, reservedCents: 0, hasApprovedDeposit: false });
   assert.equal((await checked('/api/keno?mode=demo&session=' + randomUUID(), { headers: newHeaders })).balanceCents, 100000);
   assert.equal((await checked('/api/account/wallet', { headers: newHeaders })).balanceCents, 0);
   const promoAdmin = { cookie: reserveCashier };

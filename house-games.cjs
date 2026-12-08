@@ -6,8 +6,14 @@ const board = require('./board-games.cjs');
 
 const maxStake = 1_000_000;
 const demoBalance = 100_000;
-const blackjackPayouts = Object.freeze({ blackjack: 247, win: 194, push: 100, loss: 0, bust: 0 });
+// Target approximately 99% RTP under single-deck basic strategy.
+const blackjackPayouts = Object.freeze({ blackjack: 253, win: 197, push: 100, loss: 0, bust: 0 });
+const priorBlackjackPayouts = Object.freeze({ ...blackjackPayouts, blackjack: 247, win: 194 });
 const legacyBlackjackPayouts = Object.freeze({ ...blackjackPayouts, blackjack: 250, win: 200 });
+function payoutsFor(round) {
+  if (round.oddsVersion === 3) return blackjackPayouts;
+  return round.oddsVersion === 2 ? priorBlackjackPayouts : legacyBlackjackPayouts;
+}
 const titles = { limbo: 'Limbo', blackjack: 'Blackjack', ...board.titles };
 const ladderActions = ['start', 'reveal', 'cashout'];
 const actions = {
@@ -105,7 +111,7 @@ function visibleRound(round) {
   return {
     id: round.id, revision: round.revision, status: round.status, turn: round.turn,
     stakeCents: round.stakeCents, payoutCents: round.payoutCents, dealer,
-    payouts: round.oddsVersion === 2 ? blackjackPayouts : legacyBlackjackPayouts,
+    payouts: payoutsFor(round),
     dealerTotal: handScore(ended ? dealer : dealer.slice(0, 1)).total,
     hands: round.hands.map(hand => ({
       cards: hand.cards, total: handScore(hand.cards).total, outcome: hand.outcome,
@@ -134,7 +140,7 @@ function finishBlackjack(round, pay) {
     while (handScore(round.dealer).total < 17) round.dealer.push(round.shoe.pop());
   }
   const dealerTotal = handScore(round.dealer).total;
-  const payouts = round.oddsVersion === 2 ? blackjackPayouts : legacyBlackjackPayouts;
+  const payouts = payoutsFor(round);
   round.payoutCents = 0;
   for (const hand of round.hands) {
     const total = handScore(hand.cards).total;
@@ -181,7 +187,7 @@ function blackjackPlay(game, play, { debit, pay, shuffle = deck, divisor = 1 }) 
     const dealer = [shoe.pop()];
     player.push(shoe.pop());
     dealer.push(shoe.pop());
-    round = { id: play.id, status: 'active', revision: 0, dealer, shoe, stakeCents: play.stake, oddsVersion: 2,
+    round = { id: play.id, status: 'active', revision: 0, dealer, shoe, stakeCents: play.stake, oddsVersion: 3,
       hands: [{ cards: player, bets: [bet.source] }], turn: 0 };
     if (handScore(player).total === 21 || handScore(dealer).total === 21) {
       const result = finishBlackjack(round, pay);

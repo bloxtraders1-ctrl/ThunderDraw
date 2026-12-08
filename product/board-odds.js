@@ -31,11 +31,11 @@
   }
 
   const { returnUnits } = originals;
-  const version = 2;
+  const version = 3;
 
   function applyReturn(numerator, denominator, termsVersion) {
-    if (termsVersion !== version) return Math.floor(9_900 * numerator / denominator);
-    return Math.round(returnUnits * numerator / (100 * denominator)) * 100;
+    if (termsVersion === 2) return Math.round(9_750 * numerator / (100 * denominator)) * 100;
+    return Math.floor(returnUnits * numerator / denominator);
   }
 
   function minesMultiplier(hazards, cleared, termsVersion = version) {

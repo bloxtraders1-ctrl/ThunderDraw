@@ -37,7 +37,8 @@
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const moneyFormat = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
   const money = cents => moneyFormat.format(cents / 100);
-  const times = value => window.tdOriginals.multiplierLabel(value / odds.scale);
+  const multiplierFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const times = value => multiplierFormat.format(value / odds.scale) + '×';
   const cents = () => Math.round(Number(stake.value) * 100);
   const factors = [...page.querySelectorAll('[data-stake-factor]')];
   const picks = new Set();

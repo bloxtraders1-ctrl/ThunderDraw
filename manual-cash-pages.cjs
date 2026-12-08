@@ -24,7 +24,7 @@ const methods = addresses => Object.entries(addresses).flatMap(([asset, networks
   Object.entries(networks).map(([network, address]) => ({ asset, network, address })));
 
 function walletPanel(dialog, balance, history, addresses, securityWallet, status, error, tab,
-  { bonusAvailable = false, promoAvailable = false, bonusRemaining = 0, bonusProgress = 100 } = {}) {
+  { bonusAvailable = false, promoAvailable = false, bonusRemaining = 0, bonusProgress = 100, hasApprovedDeposit = false } = {}) {
   const heading = dialog ? 'h2' : 'h1';
   const active = ['withdraw', 'history', 'tip'].includes(tab) ? tab : 'deposit';
   const promoSelected = promoAvailable && tab === 'promo';
@@ -131,6 +131,7 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
       </aside>
       <div class="td-deposit-form">
         <p>Minimum withdrawal ${money(minWithdrawal)}.</p>
+        <p data-wallet-deposit-required${hasApprovedDeposit ? ' hidden' : ''}>An approved deposit is required before you can withdraw.</p>
         ${payoutOptions ?
           `<form class="td-wallet-withdraw-form" method="post" action="/auth/withdraw-cash" data-manual-wallet-form="withdraw"
               data-minimum-withdrawal="${minWithdrawal}">
@@ -140,7 +141,7 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
             <label>Asset and network<select name="method" required><option value="">Select a network</option>${payoutOptions}</select></label>
             <label>Wallet address<input name="address" maxlength="90" required autocomplete="off" spellcheck="false"></label>
             ${withdrawalFields(securityWallet)}
-            <button class="td-deposit-submit" type="submit"${balance.available < minWithdrawal || bonusRemaining ? ' disabled' : ''}>Request withdrawal</button>
+            <button class="td-deposit-submit" type="submit"${!hasApprovedDeposit || balance.available < minWithdrawal || bonusRemaining ? ' disabled' : ''}>Request withdrawal</button>
             <details class="td-withdraw-help"><summary>How withdrawals work</summary>
               <p>Choose an amount and match the network to your destination wallet. The cashier reviews your request.</p>
             </details>

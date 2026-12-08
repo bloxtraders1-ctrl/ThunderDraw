@@ -8,6 +8,7 @@ const { once } = require('node:events');
 const engine = require('./house-games.cjs');
 const odds = require('./product/board-odds.js');
 const originals = require('./product/originals-odds.js');
+const coinflip = require('./coinflip-engine.cjs');
 const pages = require('./house-game-pages.cjs');
 const cash = { format: cents => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100) };
 const source = path => fs.readFileSync(path, 'utf8');
@@ -131,7 +132,7 @@ async function towerDom() {
   assert.equal(balance.textContent, '—');
   assert.equal(grid.children.length, 8);
   assert.equal(floor(0).getAttribute('aria-current'), 'step');
-  assert.equal(next.textContent, originals.multiplierLabel(odds.towersMultiplier('easy', 1, 1) / odds.scale));
+  assert.equal(next.textContent, '1.485×');
   const door = (index, column = 0) => floor(index).querySelector('[data-tile="' + column + '"]');
   const quote = (index, column = 0) => door(index, column).firstChild.textContent;
   assert.equal(quote(7), cash.format(odds.payout(100, odds.towersMultiplier('easy', 8, 1))));
@@ -152,15 +153,15 @@ async function towerDom() {
     form.emit('input', { target: stake });
   };
   changeStake('', false);
-  assert.equal(quote(0), '1.46×');
+  assert.equal(quote(0), '1.485×');
   assert.equal(find('[data-board-start]').disabled, true);
   changeStake('0', false);
-  assert.equal(quote(7), '24.99×');
-  assert.equal(door(7).getAttribute('aria-label'), 'Floor 8, door 1, 24.99× multiplier');
+  assert.equal(quote(7), '25.3726×');
+  assert.equal(door(7).getAttribute('aria-label'), 'Floor 8, door 1, 25.3726× multiplier');
   changeStake('10.00');
-  assert.equal(quote(0), '$14.60');
-  assert.equal(quote(7, 2), '$249.90');
-  assert.equal(door(7, 2).getAttribute('aria-label'), 'Floor 8, door 3, $249.90 payout if cleared');
+  assert.equal(quote(0), '$14.85');
+  assert.equal(quote(7, 2), '$253.72');
+  assert.equal(door(7, 2).getAttribute('aria-label'), 'Floor 8, door 3, $253.72 payout if cleared');
   changeStake('0.01');
   assert.equal(quote(0), '$0.01');
   changeStake('10.00');
@@ -168,16 +169,16 @@ async function towerDom() {
   form.emit('input', { target: setting });
   assert.equal(floor(0).querySelectorAll('[data-tile]').length, 2);
   assert.equal(find('[data-tower-odds]').textContent, '1 of 2 doors safe');
-  assert.equal(quote(7, 1), '$2,496.00');
+  assert.equal(quote(7, 1), '$2,534.40');
   setting.value = 'hard';
   form.emit('input', { target: setting });
   assert.equal(floor(0).querySelectorAll('[data-tile]').length, 3);
   assert.equal(find('[data-tower-odds]').textContent, '1 of 3 doors safe');
-  assert.equal(quote(7, 2), '$63,969.80');
+  assert.equal(quote(7, 2), '$64,953.90');
   changeStake('5.00');
   double.emit('click');
   assert.equal(stake.value, '10.00');
-  assert.equal(quote(7), '$63,969.80');
+  assert.equal(quote(7), '$64,953.90');
   changeStake('1.00');
   setting.value = 'easy';
   form.emit('input', { target: setting });
@@ -186,11 +187,11 @@ async function towerDom() {
   assert.equal(balance.textContent, '$999.00');
   assert.equal(floor(0).hasAttribute('data-current'), true);
   const startingDoor = floor(0).querySelector('[data-tile="0"]');
-  assert.equal(startingDoor.firstChild.textContent, '$1.46');
+  assert.equal(startingDoor.firstChild.textContent, '$1.48');
   assert.equal(startingDoor.firstChild.className, 'td-tower-door-symbol');
   assert.equal(startingDoor.firstChild.getAttribute('aria-hidden'), 'true');
   assert.equal(startingDoor.dataset.tileState, 'covered');
-  assert.equal(startingDoor.getAttribute('aria-label'), 'Floor 1, door 1, $1.46 payout if cleared');
+  assert.equal(startingDoor.getAttribute('aria-label'), 'Floor 1, door 1, $1.48 payout if cleared');
   assert.equal(floor(1).querySelector('[data-tile="0"]').disabled, true);
   clickDoor(0, 0);
   assert.equal(startingDoor.hasAttribute('data-tower-pending'), true);
@@ -231,7 +232,7 @@ async function towerDom() {
   assert.equal(floor(0).querySelector('[data-tile="0"]').dataset.tileState, 'unpicked');
   changeStake('10.00');
   assert.equal(door(0).dataset.tileState, 'covered');
-  assert.equal(quote(0), '$14.60');
+  assert.equal(quote(0), '$14.85');
   assert.equal(stage.hasAttribute('data-tower-finish'), false);
   changeStake('1.00');
 
@@ -246,7 +247,7 @@ async function towerDom() {
   assert.equal(stage.getAttribute('data-tower-finish'), 'summit');
   assert.equal(pops.at(-1).label, 'Win');
   assert.equal(pops.at(-1).delay, 0);
-  assert.equal(pops.at(-1).multiplier, '24.99×');
+  assert.equal(pops.at(-1).multiplier, '25.3726×');
   for (const cue of ['start', 'door', 'safe', 'trap', 'cashout', 'summit']) assert.ok(audio.some(args => args[0] === cue));
 
   demoToggle.emit('click');
@@ -539,7 +540,37 @@ async function houseModeDom(kind) {
   console.log('PASS ' + kind + ' DOM simulation: hidden real balance and new demo sessions' + (kind === 'limbo' ? ', including compact Auto Bet payout' : ''));
 }
 
+function checkReturnTargets() {
+  for (const target of [101, 200, 1000]) {
+    assert.equal(engine.limbo.chance(target) * target / 100, 0.99);
+  }
+  for (const level of coinflip.settings.levels) {
+    assert.equal(level.multiplier / coinflip.settings.multiplierScale / level.denominator, 0.99);
+  }
+  assert.equal(coinflip.settings.priorLevels[0].multiplier, 195);
+  assert.equal(odds.minesMultiplier(5, 1), 12375);
+  assert.equal(odds.minesMultiplier(5, 1, 2), 12200);
+  assert.equal(odds.towersMultiplier('easy', 1, 2), 14600);
+  for (const [difficulty, { safe, doors }] of Object.entries(odds.towers.difficulties)) {
+    for (let floor = 1; floor <= odds.towers.floors; floor++) {
+      assert.ok(Math.abs(odds.towersMultiplier(difficulty, floor) / odds.scale * (safe / doors) ** floor - 0.99) < 0.0001);
+    }
+  }
+  for (const risk of Object.keys(odds.keno.risks)) {
+    for (let picks = 1; picks <= odds.keno.maxPicks; picks++) {
+      const expected = odds.kenoTable(risk, picks)
+        .reduce((sum, row) => sum + row.chance * row.multiplier / odds.scale, 0);
+      assert.ok(Math.abs(expected - 0.99) < 0.0005, risk + ' ' + picks);
+    }
+  }
+  for (const [version, multiplier] of [[3, 253], [2, 247], [undefined, 250]]) {
+    const round = { oddsVersion: version, status: 'active', turn: 0, dealer: [5, 7], hands: [{ cards: [1, 10], bets: [{}] }] };
+    const view = engine.gameState({ houseGames: { blackjack: { round } } }, 'blackjack');
+    assert.equal(view.round.payouts.blackjack, multiplier);
+  }
+}
 (async () => {
+  checkReturnTargets();
   await checkServer();
   await towerDom();
   await appModeDom('coinflip');
