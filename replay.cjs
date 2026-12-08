@@ -1,13 +1,33 @@
 'use strict';
 
-// Hosted preview completely disabled for full production mode
-const hosted = false;
-
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
 const { createHash, randomInt, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
+
+const onRender = process.env.RENDER === 'true';
+const originSetting = process.env.THUNDERDRAW_PUBLIC_ORIGIN || (onRender ? process.env.RENDER_EXTERNAL_URL : '');
+const publicOrigin = originSetting ? URL.parse(originSetting) : null;
+if ((onRender || originSetting) && (!publicOrigin || publicOrigin.protocol !== 'https:' ||
+    publicOrigin.username || publicOrigin.password || publicOrigin.pathname !== '/' ||
+    publicOrigin.search || publicOrigin.hash)) {
+  throw new Error('Set THUNDERDRAW_PUBLIC_ORIGIN to the HTTPS service origin.');
+}
+const renderOrigin = onRender && URL.parse(process.env.RENDER_EXTERNAL_URL || '');
+const runtimePath = process.env.THUNDERDRAW_DATA_DIR;
+if (runtimePath && (!path.isAbsolute(runtimePath) || !fs.statSync(runtimePath).isDirectory())) {
+  throw new Error('THUNDERDRAW_DATA_DIR must be an existing absolute directory.');
+}
+// Keep virtual credits separate from customer funds until there is a verified cash ledger.
+const paymentsEnabled = false;
+const hostedDemoOnly = Boolean(publicOrigin);
+const cashPlayMessage = 'Cash play is unavailable. Use Demo to play.';
+const manualCashEnabled = process.env.THUNDERDRAW_CASHIER_ENABLED === '1';
+const cashTreasuryId = (process.env.THUNDERDRAW_CASH_TREASURY_ID || '').trim().toLowerCase();
+const cashPlayFlag = process.env.THUNDERDRAW_CASH_PLAY_ENABLED;
+const cashPlayRequested = cashPlayFlag === undefined ? Boolean(cashTreasuryId) : cashPlayFlag === '1';
+
 
 const capture = path.join(__dirname, 'browser');
 const records = JSON.parse(fs.readFileSync(path.join(capture, 'index.json'), 'utf8'));
@@ -25,14 +45,15 @@ const coinflipEnabled = process.env.THUNDERDRAW_COINFLIP !== '0';
 const { createAccounts, AccountError, affiliateRate, minimumAffiliateClaimCents, affiliateWithdrawalBalance } = require('./accounts.cjs');
 const accountPages = require('./account-pages.cjs');
 const walletPages = require('./wallet-pages.cjs');
+const { cashWalletPage, cashWalletHeader, cashQueuePage, promoAdminPage } = require('./manual-cash-pages.cjs');
 const { migrateInventory, creditDrops } = require('./cash-settlement.cjs');
 const { adminRoute, isAdmin, adminPage } = require('./admin-page.cjs');
-const { accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance, demoOddsDivisor, playOddsDivisor } = require('./account-controls.cjs');
-const { weekStart, raceWindow, trackRaceStake, decideRacePrize } = require('./weekly-race.cjs');
+const { accountPolicy, accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance, parseDollars } = require('./account-controls.cjs');
+const { weekStart, raceWindow, racePrizes, trackRaceStake, decideRacePrize } = require('./weekly-race.cjs');
 const { racePage, creatorRacePage } = require('./race-page.cjs');
 const { cooldown, progression, addWager, awardLevelBonuses, welcomeAvailable, rewardPackLadder, rewardPackStatus, rankForPackSlot } = require('./levels.cjs');
 const { rewardsPage } = require('./rewards-page.cjs');
-const { openingChunk, openingReelChunk, openingStyles, openingScript, withFreePackOdds, withTesterPackOdds,
+const { openingChunk, openingReelChunk, openingStyles, openingScript, withFreePackOdds,
   packDocument, adaptOpeningChunk, adaptOpeningReelChunk } = require('./pack-opening.cjs');
 const { createChunk, adaptCreateChunk } = require('./battle-create.cjs');
 const { captureAddress } = require('./review-flags.cjs');
@@ -55,16 +76,24 @@ const { escapeHTML } = accountPages;
 const security = require('./profile-security.cjs');
 const { hasPolicy, policyPage } = require('./policies.cjs');
 const fairness = require('./fairness.cjs');
-const { createLiveChat, chatAccess, trackChatWager } = require('./live-chat.cjs');
+const { createLiveChat, chatAccess, trackChatWager, chatWagerWindow } = require('./live-chat.cjs');
 const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('./chat-players.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
+const cashGames = require('./cash-games.cjs');
 const enrolments = new Map();
-const configuredDataDirectory = process.env.THUNDERDRAW_DATA_DIR;
-if (configuredDataDirectory && (!path.isAbsolute(configuredDataDirectory) ||
-    !fs.statSync(configuredDataDirectory).isDirectory())) {
-  throw new Error('THUNDERDRAW_DATA_DIR must be an existing absolute directory.');
+const dataDirectory = runtimePath || __dirname;
+let cashLedgerModule;
+let cashLedger;
+function cashPlayProblem() {
+  if (!cashLedger) return 'Enable the cashier first. See the cashier startup messages.';
+  if (!cashTreasuryId) return 'Set THUNDERDRAW_CASH_TREASURY_ID in Render Environment.';
+  if (!/^[a-f0-9]{64}$/.test(cashTreasuryId)) return 'Use the full 64-character Account ID from Account → Security.';
+  if (!profiles.get(cashTreasuryId)) return 'The configured reserve operator does not exist in this service’s accounts directory.';
+  return '';
 }
-const dataDirectory = configuredDataDirectory || __dirname;
+const cashPlayReady = () => cashPlayRequested && !cashPlayProblem();
+const cashGameEnabled = game => (Object.hasOwn(houseGames.titles, game) ||
+  ['packs', 'battle', 'upgrader'].includes(game) || (game === 'coinflip' && coinflipEnabled)) && cashPlayReady();
 const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
 const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
@@ -75,10 +104,12 @@ const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (requ
     console.error('Could not record sign-in review metadata.');
   }
 }, id => Boolean(readLocalWallet(accountWalletPath(id)).profileSecurity?.totp), {
-  secureCookies: /^https:\/\//i.test(process.env.THUNDERDRAW_PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || ''),
+  secureCookies: Boolean(publicOrigin),
   clientId: process.env.THUNDERDRAW_GOOGLE_CLIENT_ID || '',
   clientSecret: process.env.THUNDERDRAW_GOOGLE_CLIENT_SECRET || '',
 });
+const canAdmin = (req, player) => isAdmin(player, profiles.list) &&
+  (!publicOrigin || googleAuth.factorVerified(req, player.id));
 const demoCoinflips = new Map();
 const demoUpgrades = new Map();
 const demoHouseGames = new Map();
@@ -115,6 +146,20 @@ function initializeClock(file) {
 }
 const raceEpoch = initializeClock(raceClockFile);
 const monthlyRaceEpoch = initializeClock(path.join(accountsDirectory, 'monthly-race-start.json'));
+const launchHistoryFile = path.join(accountsDirectory, 'launch-history-start.json');
+const launchHistoryStart = process.env.THUNDERDRAW_RESET_LAUNCH_HISTORY === '1' || fs.existsSync(launchHistoryFile)
+  ? initializeClock(launchHistoryFile) : 0;
+const showHistoryDate = date => !launchHistoryStart || (Number.isFinite(date) && date >= launchHistoryStart);
+
+function visibleGameHistory(state, hideLastRound = false) {
+  if (!launchHistoryStart) return state;
+  const history = state.history.filter(round => showHistoryDate(round.date));
+  if (hideLastRound && state.round && state.round.status !== 'active' && !history.some(round => round.id === state.round.id)) {
+    return { ...state, history, round: null, fairness: null };
+  }
+  return { ...state, history };
+}
+
 const resetRequested = process.env.THUNDERDRAW_RESET_ACTIVITY === '1';
 const activityResetFile = path.join(accountsDirectory, 'activity-reset.json');
 let activityReset;
@@ -152,10 +197,11 @@ const raceBonusWeek = weekStart(initializeClock(path.join(accountsDirectory, 'we
 const raisedWeek = weekStart(initializeClock(path.join(accountsDirectory, 'weekly-race-3000.json')), raceEpoch);
 const weekly2500Start = weekStart(initializeClock(path.join(accountsDirectory, 'weekly-race-2500.json')), raceEpoch);
 const monthly10000Start = raceWindow(initializeClock(path.join(accountsDirectory, 'monthly-race-10000.json')), monthlyRaceEpoch, true);
+const monthly20000Restored = raceWindow(initializeClock(path.join(accountsDirectory, 'monthly-race-20000-restored.json')), monthlyRaceEpoch, true);
 const raceConfig = period => period === 'monthly'
-  ? { epoch: monthlyRaceEpoch, monthly: true, revisedPeriod: monthly10000Start }
+  ? { epoch: monthlyRaceEpoch, monthly: true, revisedPeriod: monthly10000Start, monthlyRestoredPeriod: monthly20000Restored }
   : { epoch: raceEpoch, formatWeek: raceFormatWeek, bonusWeek: raceBonusWeek, raisedWeek, revisedPeriod: weekly2500Start };
-const upgraderEnabled = false;
+const upgraderEnabled = () => hostedDemoOnly && cashGameEnabled('upgrader');
 const rewardsEpoch = initializeClock(rewardsClockFile);
 const rewardPacks = rewardPackLadder(catalog).map(withFreePackOdds);
 const openRequestId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -170,7 +216,7 @@ function readLocalWallet(walletPath) {
   try { wallet = migrateClaimTerms(JSON.parse(fs.readFileSync(walletPath, 'utf8'))); }
   catch (error) {
     if (error.code !== 'ENOENT') throw error;
-    wallet = { balanceCents: /^[a-f0-9]{64}\.json$/i.test(path.basename(walletPath)) ? 100000 : 0, prizes: [] };
+    wallet = { balanceCents: !hostedDemoOnly && /^[a-f0-9]{64}\.json$/i.test(path.basename(walletPath)) ? 100000 : 0, prizes: [] };
   }
   if (/^[a-f0-9]{64}\.json$/i.test(path.basename(walletPath))) {
     migrateInventory(wallet);
@@ -178,6 +224,40 @@ function readLocalWallet(walletPath) {
     restoreChatPlayHistory(wallet, id => localBattles.find(id)?.sponsorship);
   }
   return wallet;
+}
+
+function cashRoundState(accountId) {
+  const balanceCents = cashLedger.balance(accountId).available;
+  const results = cashLedger.gameHistory(accountId, 'limbo').filter(result => showHistoryDate(result.date));
+  const history = results.map(result => ({ ...result.round, date: result.date }));
+  return { balanceCents, cashBalanceCents: balanceCents, round: history[0] ?? null, history, fairness: results[0]?.fairness ?? null };
+}
+
+function cashWalletFields(accountId) {
+  const balanceCents = accountId ? cashLedger?.balance(accountId).available ?? 0 : 0;
+  return { balanceCents, cashBalanceCents: balanceCents };
+}
+
+function cashWalletOptions(account) {
+  return { bonusAvailable: cashPlayReady(), promoAvailable: Boolean(cashLedger),
+    hasApprovedDeposit: Boolean(cashLedger?.hasApprovedDeposit(account.id)),
+    bonusRemaining: cashLedger?.bonusRemaining(account.id) ?? 0, bonusProgress: cashLedger?.bonusProgress(account.id) ?? 100 };
+}
+
+const hasVipDeposit = (wallet, id, now = Date.now()) => vip.eligible(wallet, now) ||
+  Boolean(cashLedger?.hasApprovedDeposit(id, vip.minimumVipDeposit(now)));
+
+function cashAction(account, wallet, game, id, settings) {
+  const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
+  return { account: account.id, treasury: cashLedgerModule.gameReserveAccount, id, game,
+    signature: JSON.stringify(settings), maxStake, dailyStake };
+}
+
+function profileWallet(wallet, account) {
+  const view = launchHistoryStart ? { ...wallet, launchHistoryStart } : wallet;
+  if (!hostedDemoOnly) return view;
+  return { ...view, balanceCents: cashLedger?.balance(account.id).available ?? 0,
+    cashWalletUnavailable: !cashLedger };
 }
 
 function mainWithdrawalStatus(wallet) {
@@ -210,6 +290,17 @@ function tipAccount(account, username, id, cents) {
   if (recipient.id === account.id) return { status: 400, error: 'Choose another player.' };
   const from = accountWalletPath(account.id);
   const to = accountWalletPath(recipient.id);
+  if (hostedDemoOnly) {
+    if (!cashLedger) return { status: 403, error: 'Wallet tips are unavailable.' };
+    const hold = accountHold(readLocalWallet(from)) || accountHold(readLocalWallet(to));
+    if (hold) return hold;
+    try {
+      return { ...cashLedger.transferTip({ sender: account.id, recipient: recipient.id, id, cents }), recipient };
+    } catch (error) {
+      if (error instanceof cashLedgerModule.CashLedgerError) return { status: 409, error: error.message };
+      throw error;
+    }
+  }
   return withWalletLock(path.join(accountsDirectory, '.tips.lock'), () =>
     withWalletLock(from + '.lock', () => withWalletLock(to + '.lock', () => ({
       ...transferTip(accountsDirectory, account, recipient, readLocalWallet(from), readLocalWallet(to), id, cents, Date.now()),
@@ -247,7 +338,8 @@ const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) 
     if (tips) wagering.requireWager(wallet, 'tip', tips);
     addAccountActivity(wallet, 'Chat Rain', cents);
     return { saved: true };
-  }), (id, now) => chatAccess(readLocalWallet(accountWalletPath(id)), now),
+  }), (id, now) => chatAccess(readLocalWallet(accountWalletPath(id)), now,
+    hostedDemoOnly ? cashLedger?.stakedSince(id, now - chatWagerWindow, now) ?? 0n : undefined),
   tip => updateLocalWallet(accountWalletPath(tip.account), wallet => {
     if (wallet.lastRainTip === tip.id) return { replayed: true };
     const hold = accountHold(wallet) || wagering.withdrawalHold(wallet);
@@ -257,9 +349,10 @@ const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) 
     wallet.lastRainTip = tip.id;
     addAccountActivity(wallet, 'Tip to Chat Rain', -tip.cents);
     return { saved: true };
-  }), profiles.list, Date.now(), chatPlayers.present);
+  }), profiles.list, Date.now(), chatPlayers.present, showHistoryDate);
 
 setInterval(() => {
+  if (hostedDemoOnly) return;
   try { liveChat.tick(); }
   catch (error) { console.error('Chat Rain could not settle:', error.message); }
 }, 1000).unref();
@@ -332,6 +425,32 @@ function settleBattleWallet(walletPath, room, stake, roll, account) {
     (wallet.battleSettlements ??= {})[roomId] = settlement;
     return settlement;
   });
+}
+
+function settleCashBattle(wallet, room, stake, roll, account) {
+  const borrow = room.borrow ?? 0;
+  const terms = cashTerms(stake, localBattles.maximumPayout(room), borrow);
+  const agreement = room.agreement;
+  if (agreement && !localBattles.matchesQuote(localBattles.quote(room.config), agreement)) {
+    return { status: 409, error: 'Pack prices changed. Ask for a new suggestion.' };
+  }
+  const options = cashAction(account, wallet, 'battle', room.id, { id: room.id, borrow });
+  try {
+    return cashLedger.playGame(options, () => ({ stake: terms.stake, maximum: terms.payout }), () => {
+      const settlement = roll();
+      const borrowing = cashTerms(stake, settlement.result.payouts[0], borrow);
+      const won = settlement.result.winningTeams.some(team => settlement.result.teams[team].includes(0));
+      const profit = won ? Math.max(0, borrowing.payout - terms.stake) : 0;
+      const fee = Number(BigInt(profit) * BigInt(agreement?.commission ?? 0) / 100n);
+      return { result: { ...settlement, commissionPaid: fee, ...(borrow && { borrowing }) },
+        payout: borrowing.payout - fee,
+        commission: fee ? { account: agreement.callerId, cents: fee } : undefined,
+        qualifying: wagering.wagerCredit('battles', terms.stake) };
+    });
+  } catch (error) {
+    if (error instanceof cashLedgerModule.CashLedgerError) return { status: 409, error: error.message };
+    throw error;
+  }
 }
 
 function settleSharedBattle(walletPath, room, stake, roll, account) {
@@ -532,8 +651,8 @@ function payCreatorPrize(id, campaign, cents, now, actor) {
 }
 
 function changeRoleControls(wallet, fields, actor, target, now) {
-  if (fields.get('accountRole') === 'vip-user' && accountRole(wallet) !== 'vip-user' && !vip.eligible(wallet)) {
-    return { status: 409, error: 'VIP requires one approved deposit of at least $1,500.' };
+  if (fields.get('accountRole') === 'vip-user' && accountRole(wallet) !== 'vip-user' && !hasVipDeposit(wallet, target.id, now)) {
+    return { status: 409, error: 'VIP requires one approved deposit of at least ' + wagering.dollars(vip.minimumVipDeposit(now)) + '.' };
   }
   const previousRole = accountRole(wallet);
   const result = saveControls(wallet, fields, actor, target.id, now);
@@ -562,7 +681,7 @@ const creatorRacePrefix = '/creator-leaderboard/';
 const creatorRaceURL = handle => creatorRacePrefix + encodeURIComponent(handle);
 const raceAssets = '<link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/race.js"></script>';
 const accountRoutes = new Set(['/en/account', '/en/account/activity', '/en/account/payments', '/en/account/security',
-  '/en/account/exchange', '/en/account/unboxing', '/en/account/battles', '/en/account/originals', '/en/wallet', '/en/affiliate', '/en/join', '/en/race', '/en/raffles', '/en/streamer']);
+  '/en/account/unboxing', '/en/account/battles', '/en/account/originals', '/en/wallet', '/en/affiliate', '/en/join', '/en/race', '/en/raffles', '/en/streamer']);
 const credentialRoutes = new Set(['/auth/signin', '/auth/signup', '/auth/profile', '/auth/claim', '/auth/invite', '/auth/referral-code', '/auth/sign-out']);
 const redirectTo = (res, location) => {
   res.writeHead(303, { Location: location, 'Cache-Control': 'no-store' });
@@ -599,7 +718,8 @@ const {formats,modes,speeds,jackpotRoundChances} = require('./battle-engine.cjs'
 const brand = fs.readFileSync(path.join(__dirname,'product/logo.webp'));
 const originalPrices = new Map(packData.map(pack => [pack.id, Math.round(Number(pack.openingPriceBean) * 100)]));
 const localBattles = require('./local-battles.cjs')(catalog, originalPrices, path.join(dataDirectory, 'local-battles.json'));
-const visibleBattles = () => localBattles.list().filter(room => !activityReset?.hiddenRooms.has(room.id));
+const visibleBattle = room => !activityReset?.hiddenRooms.has(room.id) && showHistoryDate(room.settledAt ?? room.createdAt);
+const visibleBattles = () => localBattles.list().filter(visibleBattle);
 const publicBattle = room => !room.cancelled && (room.audience ?? 'public') === 'public';
 const utcBattleDay = now => Math.floor(now / 86_400_000);
 const battleOpenError = (message, status = 409) => ({ error: message, status });
@@ -610,6 +730,8 @@ function sponsorPolicy(account, wallet) {
 }
 
 function canViewBattle(room, account) {
+  if (room?.result && !showHistoryDate(room.settledAt ?? room.createdAt) &&
+      (!account || (room.ownerId !== account.id && room.playerId !== account.id))) return false;
   return room && (room.audience !== 'referrals' || (account &&
     (room.ownerId === account.id || profiles.get(account.id)?.referredBy === room.ownerId)));
 }
@@ -730,15 +852,18 @@ function roomView(room, account) {
   const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : ownsRoom;
   view.canStart = room.sponsorship ? Boolean(account && !room.cancelled && (isPlayer || (!room.result && !ownsRoom)))
     : !room.ownerId || ownsRoom;
-  view.preview = !room.ownerId;
-  view.canShareWin = publicBattle(room) && isPlayer && Boolean(room.result?.winningTeams.some(team => room.result.teams[team].includes(0)));
+  view.preview = Boolean(room.demoOnly || !room.ownerId);
+  view.canShareWin = (!hostedDemoOnly || room.cashPlay) && publicBattle(room) && isPlayer && Boolean(room.result?.winningTeams.some(team => room.result.teams[team].includes(0)));
   view.canCancel = ownsRoom && Boolean(room.sponsorship && !room.result && !room.cancelled);
   view.requiresSignIn = !account && Boolean(room.sponsorship && !room.result && !room.cancelled);
   if (isPlayer) view.suggestionAuthor = account.privateProfile ? 'Private player' : account.name;
-  if (isPlayer && room.result) {
+  if (!hostedDemoOnly && isPlayer && room.result) {
     Object.assign(view, playWallet(readLocalWallet(accountWalletPath(account.id))));
     view.funding = room.funding;
     view.commissionPaid = room.commissionPaid;
+  }
+  if (hostedDemoOnly && room.cashPlay && isPlayer && room.result) {
+    Object.assign(view, cashWalletFields(account.id), { commissionPaid: room.commissionPaid });
   }
   view.avatars = Array.from({ length: view.seatGroups.reduce((sum, size) => sum + size, 0) }, (_, seat) => battleAvatar(seat));
   for (const pack of Object.values(view.art)) {
@@ -839,10 +964,10 @@ const localAssets = {
   '/_local/race-banner.svg':['product/race-banner.svg','image/svg+xml'],
   '/_local/admin.css':['product/admin.css','text/css'],
   '/_local/payment-copy.js':['product/payment-copy.js','application/javascript'],
-  '/_local/cart.js':['product/cart.js','application/javascript'],
-  '/_local/cart.css':['product/cart.css','text/css'],
   '/_local/wallet.js':['product/wallet.js','application/javascript'],
   '/_local/wallet.css':['product/wallet.css','text/css'],
+  '/_local/promo-wallet.webp':['product/promo-wallet.webp','image/webp'],
+  '/_local/action-buttons.css':['product/action-buttons.css','text/css'],
   '/_local/account.js':['product/account.js','application/javascript'],
   '/_local/account.css':['product/account.css','text/css'],
   '/_local/site.css':['product/site.css','text/css'],
@@ -899,8 +1024,46 @@ function localize(value) {
   return value.replaceAll('SharkDraw','ThunderDraw');
 }
 
+const homeDropCopy = [
+  ['Virtual boxes. Real prizes.', 'Explore mystery boxes.'],
+  ['Win authenticated watches, graded cards, collectibles, and more. Ship your prizes or cash out instantly.',
+    'Open packs, play case battles, and explore Originals. Drop values go straight to your wallet.'],
+  ['- Unbox Luxury Goods and Win Big', '— Packs, Case Battles, and Originals'],
+  ['where every case opening gives you a chance to win items shipped directly to you.',
+    'where you can open packs and credit digital drop values to your wallet.'],
+  ['Pick a mystery box, reveal a real item, then ship it home or cash out its value in crypto.',
+    'Choose a mystery box, check its drop odds, and watch the reveal.'],
+  ['Open it and watch the reveal. You always walk away with a real, authenticated item.',
+    'Open the box and watch the reveal. The drop value goes straight to your wallet.'],
+  ['Ship or cash out in crypto', 'See your result'],
+  ['Ship it home, or instantly cash its value out to your balance in crypto and open the next box.',
+    'View your drop and its value in your opening history.'],
+  ['Purchase these virtual boxes from the ThunderDraw online store for a chance to win items ranging from everyday goods to high-end luxury products like Louis Vuitton bags and trendy electronics.',
+    'Each box has a list of digital drops with their values and odds.'],
+  ['You can start with regular online mystery box opening, where you select a box and open it to win valuable real-world products.',
+    'Choose a mystery box to reveal a digital drop. Its value goes directly to your wallet.'],
+  ['For a more competitive edge, try case battles, where you and other players open boxes simultaneously—the player with the highest total item value wins all items opened by both players.',
+    'In case battles, players open boxes simultaneously and results settle to the wallet according to the battle rules.'],
+  ['Items in real mystery boxes can range from everyday goods to high-end luxury items like cars, shoes, gaming gear, and watches. It\'s a simple yet exciting way to try your luck and discover valuable prizes.',
+    'ThunderDraw packs reveal digital drops. Each drop has a displayed value and published chance.'],
+  ['ThunderDraw offers exchange systems where you can trade unwanted items for platform credits or upgrade items.',
+    'Digital drops credit the wallet directly.'],
+  ['Can I exchange prizes I don\'t want?', 'Where does the value of a drop go?'],
+  ['A new case-opening site built on shared FlameCase core logic.',
+    'Explore ThunderDraw mystery boxes, case battles, and Originals.'],
+];
+
+const homePaymentCopy = [
+  ['On ThunderDraw, you can use traditional payment methods such as credit cards, including Visa and MasterCard. This ensures users can conveniently add funds using familiar and trusted methods.',
+    'Deposits and withdrawals are currently unavailable.'],
+  ['Once your account is set up, you need to deposit funds.', 'You can try existing demo modes after opening a game.'],
+  ['ThunderDraw accepts multiple payment methods, including credit cards and various cryptocurrencies such as Bitcoin and Ethereum, so you can easily fund your account and start playing.',
+    'View the wallet for current payment availability.'],
+];
+
 function battleCreateAssets(account) {
-  const policy = account ? sponsorPolicy(account, readLocalWallet(accountWalletPath(account.id))) : { max: 100 };
+  const policy = hostedDemoOnly ? { max: 0 } :
+    account ? sponsorPolicy(account, readLocalWallet(accountWalletPath(account.id))) : { max: 100 };
   const settings = JSON.stringify({ ...policy, player: account?.privateProfile ? 'Private player' : account?.name ?? '' }).replace(/</g, '\\u003c');
   return '<link rel="stylesheet" href="/_local/battle-create.css"><script id="td-create-settings" type="application/json">' +
     settings + '</script><script src="/_local/battle-create.js"></script>';
@@ -928,7 +1091,6 @@ function documentPage(title, body, attributes = '', assets = '') {
 }
 
 const originalsLinks = [
-  ...(upgraderEnabled ? [['/en/item-upgrader', 'Item Upgrader', navIcons.upgrade]] : []),
   ...(coinflipEnabled ? [['/en/coinflip', 'Coinflip', navIcons.coinflip]] : []),
   ...Object.entries(houseGames.titles).map(([kind, title]) => ['/en/' + kind, title, navIcons[kind]]),
 ];
@@ -948,9 +1110,9 @@ function siteHeader(route, account, query) {
   return `<header class="td-site-header"><div class="td-site-bar">
     <a class="td-site-brand" href="/en" aria-label="ThunderDraw home"${route === '/en' ? ' aria-current="page"' : ''}><img src="/_local/logo.webp" width="145" height="36" alt="ThunderDraw"></a>
     <nav class="td-site-nav" aria-label="Main navigation">${links.map(navLink).join('')}
-      <details class="td-site-more td-originals"${originalsLinks.some(([href]) => isCurrent(href)) ? ' data-current' : ''}>
+      <details class="td-site-more td-originals"${originalsLinks.some(([href]) => isCurrent(href)) || isCurrent('/en/item-upgrader') ? ' data-current' : ''}>
         <summary>${navIcons.originals}<span>Originals</span></summary>
-        <div>${originalsLinks.map(navLink).join('')}</div>
+        <div>${originalsLinks.map(navLink).join('')}${upgraderEnabled() ? navLink(['/en/item-upgrader', 'Item Upgrader', navIcons.upgrade]) : ''}</div>
       </details>
       ${extras.map(navLink).join('')}
     </nav><div class="td-site-actions">
@@ -959,7 +1121,10 @@ function siteHeader(route, account, query) {
           <path d="M20 4H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3v4l4-4h9a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2ZM7 9h10M7 13h7"/>
         </svg>
       </button>
-      ${account ? walletPages.headerDeposit(wallet, activeDepositAddresses(depositSettings())) : ''}
+      ${account ? hostedDemoOnly
+        ? cashWalletHeader(cashLedger?.balance(account.id), cashLedger ? activeDepositAddresses(depositSettings()) : {},
+          wallet, cashWalletOptions(account))
+        : walletPages.headerDeposit(wallet, activeDepositAddresses(depositSettings())) : ''}
       ${accountPages.headerAccount(account, route, googleAuth.configured, isAdmin(account, profiles.list) ? adminRoute : '',
         wallet && accountRole(wallet) === 'streamer', {
           initial, status: query.get('status'), referral: initial === 'signup' ? profiles.invite(query.get('ref')) || '' : ''
@@ -967,7 +1132,7 @@ function siteHeader(route, account, query) {
     </div></div></header>`;
 }
 
-const homePaymentIcons = `<ul class="td-site-footer-payments" role="list" aria-label="Crypto deposits unavailable in staging">
+const homePaymentIcons = `<ul class="td-site-footer-payments" role="list" aria-label="Crypto payment methods">
   ${Object.entries(depositAddresses).map(([currency, networks]) => {
     const label = escapeHTML(currency + ' · ' + Object.keys(networks).join(', '));
     return `<li><span role="img" aria-label="${label}" title="${label}">${assetIcon(currency)}</span></li>`;
@@ -986,7 +1151,7 @@ function siteFooter(home = false) {
     <nav aria-label="Footer games"><h2>Games</h2><a href="/en/mystery-boxes">Mystery Boxes</a><a href="/en/case-battles">Case Battles</a></nav>
     <nav aria-label="Footer Originals"><h2>Originals</h2>${originalsLinks.map(([href, label]) => `<a href="${href}">${label}</a>`).join('')}</nav>
     <nav aria-label="Footer extras"><h2>Extras</h2><a href="/en/account">Profile</a><a href="/en/affiliate">Affiliate</a>
-      <a href="/en/wallet">Wallet</a><a href="/en/raffles">Rewards</a><a href="/en/race">Races</a></nav>
+      <a href="/en/wallet" data-open-deposit>Wallet</a><a href="/en/raffles">Rewards</a><a href="/en/race">Races</a></nav>
     <nav aria-label="Footer policies"><h2>Policies</h2><a href="/en/policies/rules">Platform rules</a>
       <a href="/en/policies/faq">FAQ</a><a href="/en/policies/privacy-policy">Privacy policy</a>
       <a href="/en/policies/tac">Terms &amp; Conditions</a></nav>
@@ -1005,7 +1170,7 @@ function openingPage(pack, account, reward, streamer) {
   const capturedPack = find(pack.id);
   const source = read(capturedPack || find(3)).toString('utf8');
   return packDocument(localize(source).replace(/<title>[^<]*<\/title>/,
-    () => '<title>' + escapeHTML(pack.name) + ' | ThunderDraw</title>'), pack, account, reward, capturedPack ? pack.id : 3, streamer);
+    () => '<title>' + escapeHTML(pack.name) + ' | ThunderDraw</title>'), pack, account, reward, capturedPack ? pack.id : 3, streamer, hostedDemoOnly && (reward ? reward.kind !== 'welcome' || !cashLedger : !cashGameEnabled('packs')));
 }
 
 const payoutAssets = '<link rel="stylesheet" href="/_local/payout-popup.css"><script defer src="/_local/payout-popup.js"></script><script defer src="/_local/originals-odds.js"></script>';
@@ -1081,13 +1246,21 @@ const server = http.createServer(async (req,res) => {
     res.writeHead(status, {'Content-Type':type,'Content-Security-Policy':policy,'Cache-Control':'no-store','Referrer-Policy':'same-origin'});
     if (type.startsWith('text/html')) {
       let html=String(data);
+      const gamePage = route?.match(/^\/en\/([a-z-]+)$/)?.[1];
+      const cashOriginal = gamePage === 'item-upgrader' ? 'upgrader' : gamePage;
+      if (hostedDemoOnly && !cashGameEnabled(cashOriginal)) {
+        html = html.replace(/<html\b/i, '$& data-td-demo-only');
+      }
       html = html.replace(/<head\b[^>]*>/i, '$&<link rel="stylesheet" href="/_local/staging.css">');
+      if (!paymentsEnabled && !hostedDemoOnly) {
+        html = html.replace(/<body\b[^>]*>/i, '$&<aside class="td-staging-notice" aria-label="Payment availability">Cash play, deposits, and withdrawals are unavailable.</aside>');
+      }
       if (route && /^\/en\/(?:mystery-boxes|case-battles|raffles|streamer|coinflip|limbo|mines|towers|keno|blackjack|item-upgrader)(?:\/|$)/.test(route)) {
         html = html.replace(/<head\b[^>]*>/i, tag => tag +
           '<link rel="stylesheet" href="/_local/fairness.css"><script defer src="/_local/fairness.js"></script>');
       }
       if (req.url.split('?')[0] === '/en/case-battles') {
-        const battleModes = Object.fromEntries(localBattles.list().filter(publicBattle).map(({ id, config, result, sponsorship }) => [id, {
+        const battleModes = Object.fromEntries(visibleBattles().filter(publicBattle).map(({ id, config, result, sponsorship }) => [id, {
           mode: config.mode,
           inverted: config.inverted,
           lastChance: config.lastChance && config.mode !== 'Terminal',
@@ -1096,7 +1269,7 @@ const server = http.createServer(async (req,res) => {
         html = html.replace('</head>', '<link rel="stylesheet" href="/_local/arena.css"><script type="application/json" id="td-lobby-modes">' +
           JSON.stringify(battleModes).replace(/</g, '\\u003c') + '</script></head>');
       }
-      if (!html.includes('data-td-room') || route === '/en' || route === '/en/') html=html.replace('</head>', '<script defer src="/_local/native.js"></script><link rel="stylesheet" href="/_local/pack-motion.css"><script defer src="/_local/pack-motion.js"></script><link rel="icon" href="/bolt.webp"><style>img[data-td-pack]{object-fit:contain!important;background:#21272c;border-radius:6px}nav a:has(img[data-td-brand]){flex-shrink:0}nav img[data-td-brand]{width:110px!important;min-width:110px;height:29px!important;object-fit:contain!important}[data-testid=mystery-box-list-card] img{padding:4px 3px 22px;object-fit:contain!important}img.item-image[src*=\"/_local/vouchers/\"]{padding-inline:3px}div:has(>[data-testid=live-drop-opener-avatar])>img[src*=\"/_local/vouchers/\"]{width:min(132px,100%)}</style></head>');
+      if (!html.includes('data-td-room')) html=html.replace('</head>', '<script defer src="/_local/native.js"></script><link rel="stylesheet" href="/_local/pack-motion.css"><script defer src="/_local/pack-motion.js"></script><link rel="icon" href="/bolt.webp"><style>img[data-td-pack]{object-fit:contain!important;background:#21272c;border-radius:6px}nav a:has(img[data-td-brand]){flex-shrink:0}nav img[data-td-brand]{width:110px!important;min-width:110px;height:29px!important;object-fit:contain!important}[data-testid=mystery-box-list-card] img{padding:4px 3px 22px;object-fit:contain!important}img.item-image[src*=\"/_local/vouchers/\"]{padding-inline:3px}div:has(>[data-testid=live-drop-opener-avatar])>img[src*=\"/_local/vouchers/\"]{width:min(132px,100%)}</style></head>');
       if (route?.startsWith('/en/') || route === '/en' || route?.startsWith(creatorRacePrefix)) {
         const localPage = html.includes('<html lang="en" data-td-room');
         const residentLayout = !localPage && html.includes('id="overlay"');
@@ -1120,6 +1293,7 @@ const server = http.createServer(async (req,res) => {
       }
       html = html.replace(/<head\b[^>]*>/i, tag => tag +
         '<link rel="stylesheet" href="/_local/info-dialog.css"><script defer src="/_local/info-dialog.js"></script>');
+      html = html.replace('</head>', '<link rel="stylesheet" href="/_local/action-buttons.css"></head>');
       if (account && route?.startsWith('/_local/')) html = html.replace('<html ', '<html data-td-account ');
       data=html;
     }
@@ -1127,15 +1301,38 @@ const server = http.createServer(async (req,res) => {
   };
   const json = data => send(200,'application/json',localize(JSON.stringify(data)));
   try {
-    if (false) {
+    const hostHeader = req.headers.host;
+    const canonicalHost = new URL(local).host;
+    if (hostHeader !== canonicalHost && !(renderOrigin && hostHeader === renderOrigin.host)) {
       return send(403, 'text/plain', 'Unrecognized host.');
     }
     if (!req.url.startsWith('/') || req.url.startsWith('//')) return send(400,'text/plain','Invalid request target.');
     url = new URL(req.url,local);
     if (url.origin !== local) return send(400,'text/plain','Invalid request target.');
     route = url.pathname;
+
+    const capturedBattle = route.match(/^\/en\/case-battles\/([a-f0-9-]{36})\/?$/i);
+    if (launchHistoryStart && capturedBattle &&
+        ['GET', 'HEAD'].includes(req.method) &&
+        !localBattles.find(capturedBattle[1])) {
+      return send(404, 'text/plain', 'Battle not found.');
+    }
+    if (route === '/healthz' && req.method === 'GET') {
+      return send(200, 'application/json', JSON.stringify({ status: 'ok', environment: publicOrigin ? 'render' : 'staging', paymentsEnabled: Boolean(cashLedger), ...(cashLedger && { cashPlayEnabled: cashPlayReady() }) }));
+    }
+    if (hostHeader !== canonicalHost) {
+      if (req.method === 'GET' || req.method === 'HEAD') return redirectTo(res, url.href);
+      return send(403, 'text/plain', 'Open ThunderDraw on its configured HTTPS domain.');
+    }
+    // Block internal files and runtime data paths.
+    let decodedPath;
+    try { decodedPath = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); } catch { return send(400,'text/plain','Invalid path.'); }
+    if (/(?:^|\/)(?:\.td-accounts|\.git|\.env|browser|recovered|node_modules)(?:\/|$)/i.test(decodedPath) || /(?:^|\/)(?:google-auth\.local\.json|local-upgrader\.json|local-battles\.json|package\.json|LAUNCH-READINESS\.md)(?:\/|$)/i.test(decodedPath) || /\.(?:cjs(?:\.js)?|pem|key|sqlite|db|log|zip)(?:\/|$)/i.test(decodedPath)) return send(404,'text/plain','Page not found.');
     if (route === '/_local/staging.css' && req.method === 'GET') return send(200, 'text/css; charset=utf-8', fs.readFileSync(path.join(__dirname, 'product', 'staging.css')));
-    if (route === '/healthz' && req.method === 'GET') return send(200, 'application/json', JSON.stringify({status:'ok', environment:'staging', paymentsEnabled:true}));
+    const manualCashWrite = cashLedger && req.method === 'POST' && ['/auth/deposit', '/auth/withdraw-cash'].includes(route);
+    if (!manualCashWrite && !paymentsEnabled && /^\/auth\/(?:deposit|withdraw(?:-cash|-affiliate)?)\/?$/i.test(route)) {
+      return send(403, 'application/json', '{"message":"Deposits and withdrawals are unavailable."}');
+    }
     if (/^\/(?:en\/)?auth\/google(?:\/|$)/i.test(route)) {
       if (!googleAuth.configured || (req.method !== 'GET' && !(route === '/auth/google/signup' && req.method === 'POST'))) {
         return send(403, 'text/plain', 'Google sign-in is unavailable for this request.');
@@ -1144,7 +1341,7 @@ const server = http.createServer(async (req,res) => {
     let routeName;
     try { routeName = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); }
     catch { return send(400, 'text/plain', 'Invalid path.'); }
-    if (!upgraderEnabled && /(?:^|\/)(?:item-upgrader|upgrader|upgrade)(?:\.html|\.css)?(?:\/|$)/i.test(routeName)) {
+    if (!upgraderEnabled() && /(?:^|\/)(?:item-upgrader|upgrader|upgrade)(?:\.html|\.css)?(?:\/|$)/i.test(routeName)) {
       return send(404, 'text/plain; charset=utf-8', 'Page not found.');
     }
     const adminMatch = /^\/(?:en\/+)?noope-admin(\/action)?\/*$/i.exec(route);
@@ -1155,24 +1352,91 @@ const server = http.createServer(async (req,res) => {
       if (req.method !== (adminMatch[1] ? 'POST' : 'GET') || !isAdmin(requester, profiles.list)) {
         return send(404, 'text/plain; charset=utf-8', 'Page not found.');
       }
+      if (!canAdmin(req, requester)) {
+        return send(403, 'text/html; charset=utf-8', documentPage('Verify administrator access',
+          '<main class="td-profile-page"><section class="td-profile-card"><h1>Verify administrator access</h1><p>Enable an authenticator in your account security settings, then sign out and sign in again.</p><a class="td-account-button" href="/en/account/security">Open account security</a></section></main>',
+          '', '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/account.css">'));
+      }
       const renderAdmin = (status, params, error = '') => {
         const race = raceConfig(params.get('period'));
         const raceJournal = readRaceJournal(race.monthly ? monthlyRaceFile : raceFile);
+        const rows = cashLedger?.pendingManual();
+        const cashQueue = rows && { count: rows.length,
+          html: params.get('tab') === 'cashier' ? cashQueuePage(rows, adminRoute, profiles.get,
+            requester.id === cashTreasuryId ? { available: cashLedger.balance(cashLedgerModule.gameReserveAccount).available,
+              wallet: cashLedger.balance(requester.id).available, moved: params.get('reserve') === 'updated' } : null) : '' };
+        const promoCodes = params.get('tab') === 'promo-codes'
+          ? promoAdminPage(cashLedger?.listPromos(), adminRoute) : '';
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
-          adminPage(raceEntries(), { actor: requester.id, params, error, raceJournal, race, depositsConfig: depositSettings() }), '',
+          adminPage(raceEntries(), { actor: requester.id, params, error, raceJournal, race, cashQueue, promoCodes, depositsConfig: depositSettings() }), '',
           '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
           .replace('<body>', '<body data-td-site>'));
       };
       if (!adminMatch[1]) return renderAdmin(200, url.searchParams);
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open the ThunderDraw admin panel first.');
+      if (req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw admin panel first.');
       let fields;
       try { fields = await credentialFields(req); }
       catch (error) {
         if (!(error instanceof AccountError)) throw error;
         return send(error.status, 'text/plain', error.message);
       }
-      if (!isAdmin(googleAuth.session(req), profiles.list)) return send(404, 'text/plain; charset=utf-8', 'Page not found.');
+      const currentRequester = googleAuth.session(req);
+      if (currentRequester?.id !== requester.id || !canAdmin(req, currentRequester)) {
+        return send(404, 'text/plain; charset=utf-8', 'Page not found.');
+      }
       const operation = fields.get('operation');
+      if (cashLedger && ['promo-create', 'promo-disable'].includes(operation)) {
+        const queue = new URLSearchParams({ tab: 'promo-codes' });
+        const wantsJSON = req.headers.accept === 'application/json';
+        try {
+          const limit = (fields.get('limit') || '').trim();
+          const promo = cashLedger.managePromo({ code: fields.get('code'), actor: requester.id,
+            cents: parseDollars(fields.get('amount')), requiresDeposit: fields.get('recentDeposit') === '1',
+            limit: limit ? (/^\d+$/.test(limit) ? Number(limit) : NaN) : null, disable: operation === 'promo-disable' });
+          return wantsJSON ? json({ code: promo.code, disabled: promo.disabled_at !== null }) : redirectTo(res, adminRoute + '?tab=promo-codes');
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return wantsJSON ? send(409, 'application/json', JSON.stringify({ message: error.message }))
+            : renderAdmin(409, queue, error.message);
+        }
+      }
+      if (cashLedger && ['reserve-fund', 'reserve-release'].includes(operation)) {
+        if (requester.id !== cashTreasuryId) return send(403, 'application/json', '{"message":"Only the configured reserve operator can move reserve funds."}');
+        let result;
+        try {
+          result = cashLedger.moveGameReserve({ id: fields.get('id'), operator: requester.id,
+            direction: operation.slice(8), cents: parseDollars(fields.get('amount')) });
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return req.headers.accept === 'application/json'
+            ? send(409, 'application/json', JSON.stringify({ message: error.message }))
+            : renderAdmin(409, new URLSearchParams({ tab: 'cashier' }), error.message);
+        }
+        return req.headers.accept === 'application/json'
+          ? json(result) : redirectTo(res, adminRoute + '?tab=cashier&reserve=updated');
+      }
+      if (hostedDemoOnly && ['adjust', 'pay-race-prize', 'creator-campaign-settle'].includes(operation)) {
+        return send(403, 'application/json', '{"message":"Balance credits are unavailable."}');
+      }
+      if (cashLedger && ['cash-approve', 'cash-sent', 'cash-reject'].includes(operation)) {
+        const queue = new URLSearchParams({ tab: 'cashier' });
+        let result;
+        try {
+          result = cashLedger.decideManual({ id: fields.get('record'), actor: requester.id,
+            operation: operation.slice(5), reference: fields.get('reference'),
+            treasury: !cashPlayProblem() ? cashLedgerModule.gameReserveAccount : undefined,
+            operator: cashTreasuryId });
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return req.headers.accept === 'application/json'
+            ? send(409, 'application/json', JSON.stringify({ message: error.message })) : renderAdmin(409, queue, error.message);
+        }
+        return req.headers.accept === 'application/json'
+          ? json({ status: result.status }) : redirectTo(res, adminRoute + '?tab=cashier');
+      }
+      if (!paymentsEnabled && ['approve', 'mark-sent', 'save-deposit-address', 'creator-cashout-pay'].includes(operation)) {
+        return send(403, 'application/json', '{"message":"Cashier approvals and payouts are unavailable."}');
+      }
       if (operation === 'save-deposit-address') {
         const result = updateLocalWallet(depositSettingsFile, state => saveDepositAddress(state, fields, requester.id, Date.now()));
         const params = new URLSearchParams({ tab: 'deposit-addresses' });
@@ -1252,7 +1516,7 @@ const server = http.createServer(async (req,res) => {
       if (!player || player.privateProfile) return send(404, 'application/json', '{"message":"This player profile is unavailable."}');
       if (!chatProfile[2]) return json({
         ...chatPlayers.details(player, account),
-        ...(isAdmin(account, profiles.list) && player.id !== account.id && { muted: liveChat.muted(player.id) })
+        ...(canAdmin(req, account) && player.id !== account.id && { muted: liveChat.muted(player.id) })
       });
       try {
         const photo = fs.readFileSync(path.join(accountsDirectory, player.id + '.avatar'));
@@ -1264,12 +1528,12 @@ const server = http.createServer(async (req,res) => {
       return send(404, 'text/plain', 'Avatar not found.');
     }
     if (route === '/api/live-chat/mutes' && req.method === 'GET') {
-      if (!isAdmin(account, profiles.list)) return send(403, 'application/json', '{"message":"Only admins can moderate chat."}');
+      if (!canAdmin(req, account)) return send(403, 'application/json', '{"message":"Only admins can moderate chat."}');
       return json({ players: liveChat.mutedAccounts() });
     }
     const moderationMessage = route.match(/^\/api\/live-chat\/moderation\/([a-f0-9-]{36})$/)?.[1];
     if (moderationMessage && req.method === 'GET') {
-      if (!isAdmin(account, profiles.list)) return send(403, 'application/json', '{"message":"Only admins can moderate chat."}');
+      if (!canAdmin(req, account)) return send(403, 'application/json', '{"message":"Only admins can moderate chat."}');
       const key = liveChat.messageAuthor(moderationMessage);
       const player = key && chatPlayers.get(key);
       if (!player || player.id === account.id) return send(404, 'application/json', '{"message":"This player is unavailable for moderation."}');
@@ -1289,30 +1553,24 @@ const server = http.createServer(async (req,res) => {
         return reply(200, { suggestion: { ...suggestion, lineup } });
       }
       if (route.endsWith('/events') && req.method === 'GET') {
-        if (req.headers.host !== new URL(local).host || (req.headers.origin && req.headers.origin !== local) || req.headers['sec-fetch-site'] === 'cross-site') return reply(403, { message: 'Open chat on ThunderDraw.' });
-        return liveChat.connect(res, () => googleAuth.session(req), account, isAdmin(account, profiles.list));
+        if (req.headers.origin && req.headers.origin !== local) return reply(403, { message: 'Open chat on ThunderDraw.' });
+        return liveChat.connect(res, () => googleAuth.session(req), account, canAdmin(req, account));
       }
       if (route !== '/api/live-chat' || req.method !== 'POST') return reply(405, { message: 'Method not allowed.' });
-      if (req.headers.host !== new URL(local).host || req.headers.origin !== local) return reply(403, { message: 'Open chat on ThunderDraw.' });
+      if (req.headers.origin !== local) return reply(403, { message: 'Open chat on ThunderDraw.' });
       let fields;
       try { fields = await credentialFields(req, 32768); }
       catch (error) {
         if (!(error instanceof AccountError)) throw error;
         return reply(error.status, { message: error.message });
       }
-      // Re-enable authenticated conversation and moderation, not financial chat actions.
-      const chatAction = fields.get('action') || '';
-      if (!['', 'remove', 'mute', 'unmute'].includes(chatAction) ||
-          /^\/tip(?:rain)?(?:\s|$)/i.test(fields.get('message')?.trim() || '')) {
-        return reply(403, { message: 'This chat action is currently unavailable.' });
-      }
       if (fields.get('action') === 'remove') {
-        if (!isAdmin(account, profiles.list)) return reply(403, { message: 'Only moderators can remove messages.' });
+        if (!canAdmin(req, account)) return reply(403, { message: 'Only moderators can remove messages.' });
         liveChat.remove(fields.get('id'));
         return reply(200, { removed: true });
       }
       if (['mute', 'unmute'].includes(fields.get('action'))) {
-        if (!isAdmin(account, profiles.list)) return reply(403, { message: 'Only admins can moderate chat.' });
+        if (!canAdmin(req, account)) return reply(403, { message: 'Only admins can moderate chat.' });
         const key = fields.get('player');
         const player = /^[a-f0-9]{32}$/.test(key || '') && chatPlayers.get(key);
         if (!player) return reply(404, { message: 'This player is unavailable.' });
@@ -1324,6 +1582,7 @@ const server = http.createServer(async (req,res) => {
           try { return reply(200, { setup: localBattles.draft(fields, fields.get('battleMode')) }); }
           catch (error) { return reply(400, { message: error.message }); }
         }
+        if (hostedDemoOnly && !cashGameEnabled('battle')) return reply(403, { message: 'Cash battle suggestions are unavailable.' });
         const percent = fields.get('commission');
         if (!/^(?:[0-9]|[1-4][0-9]|50)$/.test(percent ?? '')) {
           return reply(400, { message: 'Choose a whole percentage from 0 to 50.' });
@@ -1332,7 +1591,7 @@ const server = http.createServer(async (req,res) => {
         if (fields.get('action') === 'share-win') {
           const room = localBattles.find(fields.get('roomId'));
           const player = room?.sponsorship ? room.playerId : room?.ownerId;
-          if (player !== account.id || !publicBattle(room) || !room.result?.winningTeams.some(team => room.result.teams[team].includes(0))) {
+          if (!room || !visibleBattle(room) || player !== account.id || (hostedDemoOnly && !room.cashPlay) || !publicBattle(room) || !room.result?.winningTeams.some(team => room.result.teams[team].includes(0))) {
             return reply(403, { message: 'Choose a battle you won.' });
           }
           setup = localBattles.quote(room.config, room.borrow ?? 0);
@@ -1351,6 +1610,7 @@ const server = http.createServer(async (req,res) => {
         return reply(result.status || 200, result);
       }
       if (fields.get('action') === 'accept-battle') {
+        if (hostedDemoOnly && !cashGameEnabled('battle')) return reply(403, { message: 'Cash battles are unavailable.' });
         const id = fields.get('id');
         const suggestion = openRequestId.test(id || '') && liveChat.review(id);
         if (!suggestion) return reply(404, { message: 'This battle suggestion is no longer available.' });
@@ -1359,11 +1619,14 @@ const server = http.createServer(async (req,res) => {
           return reply(409, { message: 'Review the entry price and commission before continuing.' });
         }
         const roomId = battleId(id + ':' + account.id);
-        const result = liveChat.accept(id, account, (offer, callerId) => localBattles.accept(offer, callerId, account.id, roomId));
+        const result = liveChat.accept(id, account, (offer, callerId) => localBattles.accept(offer, callerId, account.id, roomId, hostedDemoOnly));
         if (result.id && !localBattles.find(result.id)) return reply(410, { message: 'Your copy of this battle has expired.' });
         return reply(result.status || 200, result);
       }
       const message = fields.get('message')?.trim();
+      if (hostedDemoOnly && (fields.get('action') === 'join' || /^\/tiprain(?:\s|$)/i.test(message || ''))) {
+        return reply(403, { message: 'Rain payouts are unavailable.' });
+      }
       const result = fields.get('action') === 'join' ? liveChat.join(account, fields.get('dropAt'))
         : /^\/tiprain(?:\s|$)/i.test(message || '') ? liveChat.tip(account, message, fields.get('requestId'))
           : /^\/tip(?:\s|$)/i.test(message || '') ? liveChat.tipPlayer(account, message, fields.get('requestId'),
@@ -1372,8 +1635,12 @@ const server = http.createServer(async (req,res) => {
       return reply(result.status || 200, result);
     }
     const fairRng = game => fairness.forRequest(req, game, account?.id);
+    const cashRng = game => {
+      if (!req.headers['x-td-fair-commitment']) throw new fairness.FairnessError('Prepare a fairness commitment before placing a cash stake.');
+      return fairRng(game);
+    };
     if (route === '/api/fairness/commit' && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'application/json', '{"message":"Open the game on ThunderDraw first."}');
+      if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open the game on ThunderDraw first."}');
       const ticket = fairness.prepare(url.searchParams.get('game'), account?.id);
       return ticket ? json(ticket) : send(400, 'application/json', '{"message":"Choose a supported game."}');
     }
@@ -1393,19 +1660,24 @@ const server = http.createServer(async (req,res) => {
       const id = url.searchParams.get('id');
       const wallet = readLocalWallet(walletPath);
       if (game === 'rewards') {
-        const claims = url.searchParams.get('reward') === 'welcome' ? [wallet.welcomePackClaim]
+        const welcomeClaim = cashLedger?.welcomeClaim(account.id) ?? wallet.welcomePackClaim;
+        const claims = url.searchParams.get('reward') === 'welcome' ? [welcomeClaim]
           : url.searchParams.has('reward') ? [wallet.dailyPackClaims?.[url.searchParams.get('reward')]]
-            : [wallet.welcomePackClaim, ...Object.values(wallet.dailyPackClaims || {})];
-        const receipt = claims.filter(claim => claim?.fairness && (!id || String(claim.packId) === id))
+            : [welcomeClaim, ...Object.values(wallet.dailyPackClaims || {})];
+        const receipt = claims.filter(claim => claim?.fairness && showHistoryDate(claim.date) && (!id || String(claim.packId) === id))
           .sort((a, b) => b.date - a.date)[0];
         return json(receipt ? { fairness: receipt.fairness, items: receipt.items } : {});
       }
       if (game === 'packs') {
+        if (hostedDemoOnly && cashLedger) {
+          const result = cashLedger.gameHistory(account.id, 'packs').find(item => showHistoryDate(item.date) && (!id || String(item.packId) === id));
+          return json(result ?? {});
+        }
         if (!id) {
           const last = wallet.streamer?.session?.lastDrop;
-          return json(last?.fairness ? last : {});
+          return json(last?.fairness && showHistoryDate(last.date) ? last : {});
         }
-        const receipt = Object.values(wallet.packOpenRequests || {}).findLast(entry => String(entry.packId) === id && entry.item?.fairness);
+        const receipt = Object.values(wallet.packOpenRequests || {}).findLast(entry => String(entry.packId) === id && entry.item?.fairness && showHistoryDate(entry.item.date));
         return json(receipt ? receipt.item : {});
       }
       return json({});
@@ -1419,8 +1691,8 @@ const server = http.createServer(async (req,res) => {
         keno: { ...boardOdds.keno,
           tables: Object.keys(boardOdds.keno.risks).map(risk => ({ risk, payouts:
             Array.from({ length: boardOdds.keno.maxPicks }, (_, i) => boardOdds.kenoTable(risk, i + 1)) })) },
-        coinflip: { ...coinflip.settings, demoDivisor: demoOddsDivisor(readLocalWallet(walletPath)) },
-        upgrader: { available: upgraderEnabled, maxChance: upgradeMaxChance, demoDivisor: demoOddsDivisor(readLocalWallet(walletPath)) }
+        coinflip: { ...coinflip.settings, demoDivisor: 1 },
+        upgrader: { available: upgraderEnabled(), maxChance: upgradeMaxChance, demoDivisor: 1 }
       };
       if (!Object.hasOwn(rules, game)) return send(404, 'application/json', '{"message":"Game rules not found."}');
       return json(rules[game]);
@@ -1435,7 +1707,7 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && route.startsWith('/en/policies/')) {
       const key = route.slice('/en/policies/'.length).replace(/\/$/, '');
       if (!hasPolicy(key)) return send(404, 'text/plain; charset=utf-8', 'Policy not found.');
-      const page = policyPage(key);
+      const page = policyPage(key, Boolean(cashLedger));
       return send(200, 'text/html; charset=utf-8', documentPage(page.title, page.body));
     }
     if (route.startsWith(creatorRacePrefix) || route === creatorRacePrefix.slice(0, -1)) {
@@ -1495,7 +1767,7 @@ const server = http.createServer(async (req,res) => {
         ...(!referrals ? { campaign: campaign ? { status: campaign.status === 'active' && campaign.endsAt <= now ? 'ended' : campaign.status,
           startsAt: campaign.startsAt, endsAt: campaign.endsAt, prizePoolCents: campaign.pool } : null } : {}) });
     }
-    if (route === '/en/streamer' || route === '/api/streamer/action') {
+        if (route === '/en/streamer' || route === '/api/streamer/action') {
       if (!account) return route === '/en/streamer' ? redirectTo(res, '/en/account')
         : send(401, 'application/json', '{"message":"Sign in first."}');
       const wallet = readLocalWallet(walletPath);
@@ -1506,12 +1778,12 @@ const server = http.createServer(async (req,res) => {
         const handle = params.get('tab') === 'tools' && creatorHandles(profiles.list()).find(profile => profile.id === account.id)?.handle;
         const boardURL = handle && publishedCampaign(current) ? local + creatorRaceURL(handle) : '';
         return send(status, 'text/html; charset=utf-8', documentPage('Streamer Dashboard',
-          streamerPage(account, current, affiliateStats(account, current), { local, params, now: Date.now(), packs: catalog, coinflipEnabled, error, boardURL }), '',
+          streamerPage(account, current, affiliateStats(account, current), { local, params, now: Date.now(), packs: catalog, coinflipEnabled, balancePlayAvailable: !hostedDemoOnly, error, boardURL }), '',
           '<link rel="stylesheet" href="/_local/streamer.css"><script defer src="/_local/streamer.js"></script><script defer src="/_local/streamer-charts.js"></script><script defer src="/_local/streamer-banner.js"></script>'));
       };
       if (route === '/en/streamer' && req.method === 'GET') return renderStreamer(200, url.searchParams);
       if (route !== '/api/streamer/action' || req.method !== 'POST') return send(405, 'text/plain', 'Method not allowed.');
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw streamer dashboard.');
+      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw streamer dashboard.');
       let fields;
       try { fields = await credentialFields(req); }
       catch (error) {
@@ -1519,6 +1791,12 @@ const server = http.createServer(async (req,res) => {
         return send(error.status, 'text/plain', error.message);
       }
       const action = fields.get('action');
+      if (hostedDemoOnly && ['daily', 'claim-balance', 'funding', 'play'].includes(action)) {
+        return send(403, 'application/json', '{"message":"Streamer balance credits are unavailable."}');
+      }
+      if (!paymentsEnabled && ['withdraw-balance', 'cashout'].includes(action)) {
+        return send(403, 'application/json', '{"message":"Creator withdrawals and cashouts are unavailable."}');
+      }
       const tools = ['key', 'revoke', 'propose'].includes(action);
       const params = new URLSearchParams(tools ? { tab: 'tools' } : {});
       const wantsJSON = req.headers.accept === 'application/json';
@@ -1537,12 +1815,15 @@ const server = http.createServer(async (req,res) => {
     }
     if (route === '/vip' && req.method === 'GET') return redirectTo(res, '/en/vip');
     if (route === '/en/vip' && req.method === 'GET') {
+      const wallet = account ? readLocalWallet(walletPath) : {};
       return send(200, 'text/html; charset=utf-8', documentPage('VIP Club',
-        vipPage(account, account ? readLocalWallet(walletPath) : {}, { claimed: url.searchParams.get('claimed'), dailyPacks: rewardPacks }), 'data-td-vip-page',
+        vipPage(account, wallet, { claimed: url.searchParams.get('claimed'), dailyPacks: rewardPacks,
+          depositApproved: account && hasVipDeposit(wallet, account.id) }), 'data-td-vip-page',
         '<link rel="stylesheet" href="/_local/vip.css"><script defer src="/_local/vip.js"></script>'));
     }
     if (route === '/auth/vip-lossback' && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open your ThunderDraw VIP page.');
+      if (hostedDemoOnly) return send(403, 'application/json', '{"message":"Balance rewards are unavailable."}');
+      if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open your ThunderDraw VIP page.');
       const result = updateLocalWallet(walletPath, wallet => vip.claimLossback(wallet, Date.now()));
       if (result.error) {
         route = '/en/vip';
@@ -1576,9 +1857,15 @@ const server = http.createServer(async (req,res) => {
       return redirectTo(res, '/en/mystery-boxes/' + pack.id + '?reward=' + (welcome ? 'welcome' : level));
     }
     if (req.method === 'GET' && /^\/en\/raffles(?:\.html|\/.*)$/.test(route)) return redirectTo(res, '/en/raffles');
+    const rewardWallet = () => {
+      if (!account) return {};
+      const wallet = readLocalWallet(walletPath);
+      const hostedWelcomeClaim = cashLedger?.welcomeClaim(account.id);
+      return hostedWelcomeClaim ? { ...wallet, welcomePackClaim: hostedWelcomeClaim } : wallet;
+    };
     const renderRewards = (status, error) => send(status, 'text/html; charset=utf-8', documentPage('Rewards',
       rewardsPage(rewardPacks, {
-        account, wallet: account ? readLocalWallet(walletPath) : {}, epoch: rewardsEpoch, now: Date.now(),
+        account, wallet: rewardWallet(), epoch: rewardsEpoch, now: Date.now(),
         claim: url.searchParams.get('claim'), bonus: url.searchParams.get('bonus') === '1',
         error
       }), '', '<link rel="stylesheet" href="/_local/rewards.css"><script defer src="/_local/rewards.js"></script>'));
@@ -1591,7 +1878,7 @@ const server = http.createServer(async (req,res) => {
       const reject = (status, message) => wantsJSON
         ? send(status, 'application/json', JSON.stringify({ message }))
         : send(status, 'text/plain', message);
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reject(403, 'Open the ThunderDraw Rewards page first.');
+      if (req.headers.origin !== local) return reject(403, 'Open the ThunderDraw Rewards page first.');
       if (!account) return wantsJSON ? reject(401, 'Sign in to claim rewards.') : redirectTo(res, '/en/account');
       const fields = await credentialFields(req);
       const action = fields.get('action');
@@ -1604,6 +1891,33 @@ const server = http.createServer(async (req,res) => {
       const now = Date.now();
       const replayClaim = (previous, message) => !requestId || previous.requestId === requestId
         ? { ...previous, replayed: true } : { status: 409, error: message };
+      const drawReward = count => {
+        const rng = fairRng('rewards');
+        const items = Array.from({ length: count }, () => {
+          const drop = drawPack(pack, rng.integer);
+          return { ...drop, id: randomUUID(), pack: pack.name, date: now };
+        });
+        return { id: randomUUID(), items, date: now, packId: pack.id, requestId, fairness: rng.proof() };
+      };
+      if (hostedDemoOnly) {
+        if (action !== 'welcome' || !cashLedger) return reject(403, 'This reward is currently unavailable.');
+        const wallet = readLocalWallet(walletPath);
+        const hold = accountHold(wallet);
+        if (hold) return reject(hold.status, hold.error);
+        if (!welcomeAvailable(account, wallet, rewardsEpoch)) {
+          return reject(403, wallet.welcomePackClaim ? 'Welcome packs already opened.' : 'Welcome packs are for new accounts.');
+        }
+        const count = vip.isVip(wallet) ? 6 : 3;
+        const maxPayout = count * pack.drops.reduce((max, item) => item.weight > 0 ? Math.max(max, item.cents) : max, 0);
+        try {
+          const claim = cashLedger.claimWelcome({ account: account.id, requestId, maxPayout }, () => drawReward(count));
+          return wantsJSON ? json({ ...claim, cashBalanceCents: claim.balanceCents })
+            : redirectTo(res, '/en/raffles?claim=' + claim.id);
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return reject(409, error.message);
+        }
+      }
       const result = updateLocalWallet(walletPath, wallet => {
         const hold = accountHold(wallet);
         if (hold) return hold;
@@ -1618,13 +1932,8 @@ const server = http.createServer(async (req,res) => {
           const previous = wallet.dailyPackClaims?.[level];
           if (previous && previous.date + cooldown > now) return replayClaim(previous, 'This pack is on its 24-hour cooldown.');
         }
-        const rng = fairRng('rewards');
-        const effectivePack = accountRole(wallet) === 'tester' ? withTesterPackOdds(pack, playOddsDivisor(wallet)) : pack;
-        const items = Array.from({ length: (welcome ? 3 : 1) * (vip.isVip(wallet) ? 2 : 1) }, () => {
-          const drop = drawPack(effectivePack, rng.integer);
-          return { ...drop, id: randomUUID(), pack: pack.name, date: now };
-        });
-        const claim = { id: randomUUID(), items, date: now, packId: pack.id, requestId, fairness: rng.proof() };
+        const claim = drawReward((welcome ? 3 : 1) * (vip.isVip(wallet) ? 2 : 1));
+        const { items } = claim;
         if (welcome) wallet.welcomePackClaim = claim;
         else (wallet.dailyPackClaims ??= {})[level] = claim;
         const credited = creditDrops(wallet, items);
@@ -1641,8 +1950,10 @@ const server = http.createServer(async (req,res) => {
       if (wantsJSON) return json({ ...result, ...playWallet(readLocalWallet(walletPath)), ...(result.items && { cashPayout: result.items.reduce((sum, item) => sum + item.cents, 0), promoPayout: 0 }) });
       return redirectTo(res, '/en/raffles?' + (result.id ? 'claim=' + result.id : 'bonus=1'));
     }
-    if (route === '/en/inventory' || route === '/_local/inventory') return redirectTo(res, '/en/wallet');
-    if (route === '/api/account/cart') return send(410, 'application/json', '{"message":"Inventory has been retired. Pack payouts go straight to your wallet."}');
+    if (req.method === 'GET' && (/^(?:\/en)?\/(?:inventory|cart|account\/exchange)\/?$/.test(routeName) ||
+        routeName === '/_local/inventory')) return redirectTo(res, '/en/wallet');
+    if (/^\/_local\/cart\.(?:css|js)$/.test(routeName)) return send(404, 'text/plain', 'Page not found.');
+    if (route === '/api/account/cart') return send(410, 'application/json', '{"message":"Pack payouts go straight to your wallet."}');
     if (req.method === 'GET' && /^\/(?:en\/)?profile(?:\/|$)/.test(route)) {
       const tab = route.replace(/^\/(?:en\/)?profile\/?/, '').replace(/\/$/, '');
       const destination = !tab || tab === 'account' ? '/en/account' : '/en/account/' + tab;
@@ -1664,7 +1975,7 @@ const server = http.createServer(async (req,res) => {
       if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open your ThunderDraw profile.');
       route = '/en/account/security';
       const render = (status, options) => send(status, 'text/html; charset=utf-8', documentPage('Security',
-        accountPages.profilePage(account, readLocalWallet(walletPath), null, local, route, '', [], new URLSearchParams(), options)));
+        accountPages.profilePage(account, profileWallet(readLocalWallet(walletPath), account), null, local, route, '', [], new URLSearchParams(), options)));
       if (!googleAuth.recent(req)) return render(403, { error: 'Sign out and sign in again before changing security settings.' });
       const fields = await credentialFields(req);
       const action = fields.get('action');
@@ -1714,6 +2025,92 @@ const server = http.createServer(async (req,res) => {
       if (result.codes) return render(200, { codes: result.codes });
       return redirectTo(res, route + '?status=secured');
     }
+    const promoWrite = route === '/auth/promo-code' && req.method === 'POST';
+    const tipWrite = route === '/auth/tip' && req.method === 'POST';
+    if (hostedDemoOnly && (promoWrite || tipWrite || manualCashWrite || route === '/en/wallet' && req.method === 'GET')) {
+      if (!account) return manualCashWrite || promoWrite || tipWrite
+        ? send(401, 'application/json', '{"message":"Sign in to use your cash wallet."}')
+        : redirectTo(res, '/en/account?auth=signin');
+      const wallet = readLocalWallet(walletPath);
+      const addresses = cashLedger ? activeDepositAddresses(depositSettings()) : {};
+      const deposit = route === '/auth/deposit';
+      const tab = promoWrite ? 'promo' : tipWrite ? 'tip' : manualCashWrite ? (deposit ? 'deposit' : 'withdraw') : url.searchParams.get('tab');
+      const walletOptions = cashWalletOptions(account);
+      const renderCashWallet = (status, notice, error) => {
+        route = '/en/wallet';
+        const history = cashLedger ? [...cashLedger.manualHistory(account.id), ...cashLedger.tipHistory(account.id), ...cashLedger.promoHistory(account.id)
+          .map(item => ({ ...item, kind: 'promo', status: 'credited' }))].sort((a, b) => b.created_at - a.created_at).slice(0, 50) : [];
+        return send(status, 'text/html; charset=utf-8', documentPage('Cash wallet', cashWalletPage(
+          cashLedger?.balance(account.id), history, addresses, wallet, notice, error, tab, walletOptions)));
+      };
+      if (!manualCashWrite && !promoWrite && !tipWrite) return renderCashWallet(200, url.searchParams.get('status'));
+      if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open ThunderDraw to use your cash wallet."}');
+      const wantsJSON = req.headers.accept === 'application/json';
+      const reject = (status, message) => wantsJSON
+        ? send(status, 'application/json', JSON.stringify({ message })) : renderCashWallet(status, '', message);
+      const hold = accountHold(wallet);
+      if (hold) return reject(hold.status, hold.error);
+      if (!cashLedger) return reject(403, 'Cash wallet is currently unavailable.');
+      if (tipWrite) {
+        try {
+          const fields = await credentialFields(req);
+          const result = tipAccount(account, fields.get('username') || '', fields.get('id'), wagering.parseTipAmount(fields.get('amount')));
+          if (result.error) return reject(result.status || 409, result.error);
+          return wantsJSON ? json({ balanceCents: result.balanceCents, replayed: result.replayed })
+            : redirectTo(res, '/en/wallet?tab=tip&status=tip-sent');
+        } catch (error) {
+          if (error instanceof AccountError) return reject(error.status || 400, error.message);
+          throw error;
+        }
+      }
+      if (promoWrite) {
+        if (security.limitAttempts('promo:' + account.id, 20)) return reject(429, 'Too many promo code attempts. Try again in five minutes.');
+        try {
+          const fields = await credentialFields(req);
+          const result = cashLedger.redeemPromo(account.id, fields.get('code'));
+          return wantsJSON ? json(result) : redirectTo(res, '/en/wallet?tab=promo&status=promo-claimed');
+        } catch (error) {
+          if (error instanceof cashLedgerModule.CashLedgerError || error instanceof AccountError) return reject(error.status || 409, error.message);
+          throw error;
+        }
+      }
+      let fields;
+      let result;
+      let bonus;
+      try {
+        fields = await credentialFields(req);
+        const [asset, network] = deposit
+          ? [fields.get('currency'), fields.get('network')] : (fields.get('method') || '').split(':');
+        const receiving = Object.hasOwn(addresses, asset) && Object.hasOwn(addresses[asset], network) && addresses[asset][network];
+        if (!receiving || (deposit && fields.get('receivingAddress') !== receiving)) return reject(400, 'Choose a current payment method.');
+        if (!deposit && (wallet.profileSecurity?.totp || wallet.profileSecurity?.transactionPassword)) {
+          const verification = updateLocalWallet(walletPath, current =>
+            security.withdrawalCheck(current, fields.get('transactionPassword'), fields.get('otp')) || {});
+          if (verification.error) return reject(verification.status || 409, verification.error);
+        }
+        const legacyFullWithdrawal = !deposit && !fields.has('amount');
+        const cents = legacyFullWithdrawal ? Number(fields.get('balance')) : parseDollars(fields.get('amount'));
+        const depositType = deposit ? fields.get('depositType') ?? 'standard' : 'standard';
+        if (!['standard', 'bonus'].includes(depositType)) return reject(400, 'Choose a deposit option.');
+        if (depositType === 'bonus') {
+          if (!walletOptions.bonusAvailable) return reject(409, 'The deposit bonus is currently unavailable.');
+          bonus = require('./deposit-offer.cjs').quoteOffer(cents, vip.isVip(wallet));
+          if (!bonus) return reject(400, 'The amount is below the deposit bonus minimum.');
+        }
+        result = cashLedger.submitManual({
+          id: fields.get('id'), account: account.id, kind: deposit ? 'deposit' : 'withdrawal', asset, network,
+          cents, bonus,
+          address: deposit ? receiving : (fields.get('address') || '').trim(), reference: fields.get('reference'),
+          requireFullBalance: legacyFullWithdrawal,
+        });
+      } catch (error) {
+        if (error instanceof cashLedgerModule.CashLedgerError) return reject(409, error.message);
+        if (error instanceof AccountError) return reject(error.status, error.message);
+        throw error;
+      }
+      return wantsJSON ? json({ id: result.id, status: result.status, ...(bonus && { bonus }), ...(!deposit && cashLedger.balance(account.id)) }) :
+        redirectTo(res, deposit ? '/en/wallet?status=submitted' : '/en/wallet?tab=withdraw&status=requested');
+    }
     if (accountRoutes.has(route) && req.method === 'GET') {
       if (url.searchParams.has('_rsc') || req.headers.rsc === '1') return send(404, 'text/plain', 'Open the local account page.');
       const status = url.searchParams.get('status');
@@ -1730,10 +2127,10 @@ const server = http.createServer(async (req,res) => {
             walletPages.walletPage(wallet, message, false, activeDepositAddresses(depositSettings()), tab)));
         }
         const affiliate = route === '/en/affiliate' ? affiliateStats(account, wallet) : null;
-        const completedBattles = visibleBattles().filter(room => room.ownerId === account.id && room.result);
+        const completedBattles = visibleBattles().filter(room => (room.playerId ?? room.ownerId) === account.id && room.result);
         const title = accountPages.profileTitle(route);
         return send(200, 'text/html; charset=utf-8', documentPage(title,
-          accountPages.profilePage(account, wallet, affiliate, local, route, status, completedBattles, url.searchParams)));
+          accountPages.profilePage(account, profileWallet(wallet, account), affiliate, local, route, status, completedBattles, url.searchParams)));
       }
       const params = new URLSearchParams({ auth: route === '/en/join' ? 'signup' : 'signin' });
       const referral = profiles.invite(url.searchParams.get('ref'));
@@ -1745,13 +2142,7 @@ const server = http.createServer(async (req,res) => {
       return redirectTo(res, route.slice('/en'.length) + url.search);
     }
     if (route === '/auth/google/signup' && req.method === 'POST') {
-      if (req.headers.origin !== local || req.headers.host !== new URL(local).host) {
-        return send(403, 'application/json', '{"message":"Open ThunderDraw on its configured domain to start Google signup."}');
-      }
-      if (typeof require('./accounts.cjs').signupConsent !== 'function') {
-        console.error('Google signup unavailable: accounts.cjs does not export signupConsent.');
-        return send(503, 'application/json', '{"message":"Google signup is temporarily unavailable."}');
-      }
+      if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open ThunderDraw to start Google signup."}');
       let fields;
       try { fields = await credentialFields(req); }
       catch (error) {
@@ -1763,7 +2154,7 @@ const server = http.createServer(async (req,res) => {
     if (route === '/auth/google/start' && req.method === 'GET') return googleAuth.start(req, res, local, url.searchParams);
     if (route === '/auth/google/callback' && req.method === 'GET') return await googleAuth.finish(req, res, local, url.searchParams);
     if (route === '/auth/tip' && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Open the ThunderDraw wallet.');
+      if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw wallet.');
       let fields;
       try { fields = await credentialFields(req); }
       catch { return send(400, 'text/plain; charset=utf-8', 'Invalid tip request.'); }
@@ -1774,7 +2165,7 @@ const server = http.createServer(async (req,res) => {
         walletPages.walletPage(readLocalWallet(walletPath), result.error, true, activeDepositAddresses(depositSettings()), 'tip')));
     }
     if (['/auth/withdraw-affiliate', '/auth/withdraw-cash'].includes(route) && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw wallet.');
+      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw wallet.');
       if (!account) return send(401, 'application/json', '{"message":"Sign in to access your wallet."}');
       const wantsJSON = req.headers.accept === 'application/json';
       let result;
@@ -1798,7 +2189,7 @@ const server = http.createServer(async (req,res) => {
         walletPages.walletPage(readLocalWallet(walletPath), result.error, true, activeDepositAddresses(depositSettings()), 'withdraw')));
     }
     if (route === '/auth/deposit' && req.method === 'POST') {
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.');
+      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw account page.');
       if (!account) return send(401, 'application/json', '{"message":"Sign in to access your wallet."}');
       let claim;
       try { claim = depositClaim(await credentialFields(req), Date.now(), depositSettings()); }
@@ -1817,13 +2208,8 @@ const server = http.createServer(async (req,res) => {
         walletPages.walletPage(readLocalWallet(walletPath), result.error, true, activeDepositAddresses(depositSettings()))));
     }
     if (credentialRoutes.has(route) && req.method === 'POST') {
-      if (req.headers.origin !== local || req.headers.host !== new URL(local).host) {
-        return send(403, 'application/json', '{"message":"Use the ThunderDraw account page on its configured domain."}');
-      }
-      // Restore authentication only. Leave other previously blocked actions unchanged.
-      if (!['/auth/signup', '/auth/signin', '/auth/sign-out'].includes(route)) {
-        return send(403, 'text/plain', 'Use the ThunderDraw account page.');
-      }
+      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw account page.');
+      if (hostedDemoOnly && route === '/auth/claim') return send(403, 'application/json', '{"message":"Balance credits are unavailable."}');
       if (route === '/auth/sign-out') return googleAuth.signOut(req, res);
       const authForm = route === '/auth/signup' || route === '/auth/signin';
       const destination = {
@@ -1889,7 +2275,7 @@ const server = http.createServer(async (req,res) => {
         res.setHeader('X-Content-Type-Options', 'nosniff');
         return send(200, type, photo);
       }
-     if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return send(403, 'text/plain', 'Use the ThunderDraw profile page.');
+      if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw profile page.');
       if (req.method === 'DELETE') {
         fs.rmSync(avatarPath, { force: true });
         return json({ saved: true });
@@ -1946,6 +2332,8 @@ const server = http.createServer(async (req,res) => {
       const mode = url.searchParams.get('mode') || 'balance';
       if (!['balance', 'demo'].includes(mode)) return reject(400, 'Choose a wallet mode.');
       const demo = mode === 'demo';
+      const cash = hostedDemoOnly && !demo && cashGameEnabled(houseGame);
+      if (hostedDemoOnly && !demo && !cash) return reject(403, cashPlayMessage);
       const session = url.searchParams.get('session');
       if (demo && !houseGames.validId.test(session)) return reject(400, 'Choose a valid demo session.');
       if (!demo && !account) return reject(401, 'Sign in to play with your balance.');
@@ -1956,9 +2344,15 @@ const server = http.createServer(async (req,res) => {
         return { ...houseGames.gameState(wallet, houseGame), ...(!demo && playWallet(wallet)),
           fairness: fairness.publicProof(game?.fairness, game?.round?.status !== 'active') };
       };
-      if (req.method === 'GET') return json(response(demo ? readDemo() : readLocalWallet(walletPath)));
+      if (req.method === 'GET') {
+        if (demo) return json(response(readDemo()));
+        const state = !cash ? response(readLocalWallet(walletPath))
+          : houseGame === 'limbo' ? cashRoundState(account.id)
+            : cashGames.houseView(cashLedger.gameState(account.id, houseGame), houseGame, cashWalletFields(account.id).balanceCents);
+        return json(visibleGameHistory(state, true));
+      }
       if (req.method !== 'POST') return reject(405, 'Method not allowed.');
-      if (false) return send(403, 'text/plain', 'Use the ThunderDraw account page.'); return reject(403, 'Open the game on ThunderDraw first.');
+      if (req.headers.origin !== local) return reject(403, 'Open the game on ThunderDraw first.');
       const hold = demo && account && accountHold(readLocalWallet(walletPath));
       if (hold) return reject(hold.status, hold.error);
       let fields;
@@ -1969,21 +2363,45 @@ const server = http.createServer(async (req,res) => {
       }
       const play = houseGames.parsePlay(houseGame, fields);
       if (play.error) return reject(play.status, play.error);
+      if (cash) {
+        const wallet = readLocalWallet(walletPath);
+        const restriction = accountHold(wallet);
+        const options = cashAction(account, wallet, houseGame, play.id, play);
+        try {
+          if (houseGame !== 'limbo') {
+            const result = cashGames.playHouse(cashLedger, options, play, cashRng, restriction);
+            return json(visibleGameHistory({ ...result, cashBalanceCents: result.balanceCents }));
+          }
+          if (restriction) return reject(restriction.status, restriction.error);
+          const result = cashLedger.playInstant({
+            ...options, stake: play.stake, multiplier: play.target,
+            maxPayout: houseGames.limbo.payout(play.stake, play.target),
+          }, () => {
+            const rng = cashRng('limbo');
+            const round = { ...houseGames.rollLimbo(play.target, play.stake, rng.unit), id: play.id };
+            return { result: { round, fairness: rng.proof() }, payout: round.payoutCents };
+          });
+          const state = cashRoundState(account.id);
+          return json({ ...state, ...result, cashBalanceCents: result.balanceCents });
+        } catch (error) {
+          if (error instanceof cashLedgerModule.CashLedgerError) return reject(409, error.message);
+          throw error;
+        }
+      }
       const now = Date.now();
       const update = wallet => {
         const cash = { staked: 0, paid: 0 };
         const prior = wallet.houseGames?.[houseGame];
         const rng = ['start', 'deal', 'roll'].includes(play.action) && !prior?.receipts?.[play.id] ? fairRng(houseGame) : null;
-        const divisor = playOddsDivisor(wallet);
         const playResult = houseGames.applyPlay(wallet, houseGame, play, houseGameFunds(wallet, mode, now, cash), now,
-          rng ? { board: rng.integer, roll: rng.unit } : {}, divisor);
+          rng ? { board: rng.integer, roll: rng.unit } : {});
         if (rng && !playResult.error) wallet.houseGames[houseGame].fairness = rng.proof();
         if (!demo && !playResult.error && !playResult.replayed) settledHouseStake(wallet, account, houseGame, cash, now);
         return playResult.error ? playResult : { ...response(wallet), ...playResult };
       };
       if (!demo) {
         const result = updateLocalWallet(walletPath, update);
-        return result.error ? reject(result.status || 409, result.error) : json(result);
+        return result.error ? reject(result.status || 409, result.error) : json(visibleGameHistory(result));
       }
       const demoWallet = structuredClone(readDemo());
       const result = update(demoWallet);
@@ -1996,6 +2414,14 @@ const server = http.createServer(async (req,res) => {
     if (route === '/api/upgrader/items' && req.method === 'GET') return json([...upgradeItems.values()]);
     if (route === '/api/account/wallet' && req.method === 'GET') {
       if (!account) return send(401, 'application/json', '{"message":"Sign in to access your wallet."}');
+      if (hostedDemoOnly) {
+        if (!cashLedger) return send(503, 'application/json', '{"message":"Cash wallet is unavailable."}');
+        const funds = cashLedger.balance(account.id);
+        const bonusRemaining = cashLedger.bonusRemaining(account.id);
+        return json({ balanceCents: funds.available, cashBalanceCents: funds.available, reservedCents: funds.reserved,
+          hasApprovedDeposit: cashLedger.hasApprovedDeposit(account.id),
+          ...(bonusRemaining && { bonusRemaining, bonusProgress: cashLedger.bonusProgress(account.id) }) });
+      }
       const wallet = readLocalWallet(walletPath);
       return json({ ...playWallet(wallet), affiliateWithdrawableCents: affiliateWithdrawalBalance(wallet),
         withdrawal: mainWithdrawalStatus(wallet) });
@@ -2006,6 +2432,7 @@ const server = http.createServer(async (req,res) => {
         if (!houseGames.validId.test(session)) return send(400, 'application/json', JSON.stringify({ message: 'Choose a valid demo session.' }));
         return json({ balanceCents: demoUpgrades.get(demoSessionKey(account, session))?.balanceCents ?? houseGames.demoBalance });
       }
+      if (hostedDemoOnly) return json({ ...cashWalletFields(account?.id), demoStartingBalanceCents: houseGames.demoBalance });
       const wallet = readLocalWallet(walletPath);
       return json({ ...playWallet(wallet), affiliateWithdrawableCents: account ? affiliateWithdrawalBalance(wallet) : 0,
         ...(account ? { withdrawal: mainWithdrawalStatus(wallet) } : {}),
@@ -2017,8 +2444,10 @@ const server = http.createServer(async (req,res) => {
         if (!houseGames.validId.test(session)) return send(400, 'application/json', JSON.stringify({ message: 'Choose a valid demo session.' }));
         return json(coinflip.state(demoCoinflips.get(demoSessionKey(account, session)) ?? newDemoWallet()));
       }
+      if (hostedDemoOnly) return json(visibleGameHistory(cashGames.coinView(
+        account && cashLedger ? cashLedger.gameState(account.id, 'coinflip') : {}, cashWalletFields(account?.id).balanceCents)));
       const wallet = readLocalWallet(walletPath);
-      return json({ ...coinflip.state(wallet), ...playWallet(wallet), demoStartingBalanceCents: houseGames.demoBalance });
+      return json(visibleGameHistory({ ...coinflip.state(wallet), ...playWallet(wallet), demoStartingBalanceCents: houseGames.demoBalance }));
     }
     if (route === '/_local/pack-textures.json') {
       return send(200, 'application/json', fs.readFileSync(path.join(__dirname, 'product/pack-textures.json')));
@@ -2048,6 +2477,8 @@ const server = http.createServer(async (req,res) => {
       if(!packRoute[2])return json(pack);
       if(req.method!=='POST'||req.headers.origin!==local)return send(405,'text/plain','Use the local pack page.');
       const preview = url.searchParams.get('preview') === '1';
+      const cash = hostedDemoOnly && !preview && cashGameEnabled('packs');
+      if (hostedDemoOnly && !preview && !cash) return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
       const requireFunding = !preview && url.searchParams.get('streamer') === '1';
       let borrow;
       try { borrow = parseBorrow(url.searchParams.get('borrow')); }
@@ -2055,7 +2486,7 @@ const server = http.createServer(async (req,res) => {
       if (borrow && (preview || requireFunding)) return send(400, 'application/json', '{"message":"Borrow is available for cash pack openings."}');
       if (!preview && !account) return send(401, 'application/json', '{"message":"Sign in to open a pack from your balance."}');
       const receiptId = req.headers['x-open-request'];
-      if ((borrow || requireFunding || receiptId !== undefined) && !openRequestId.test(receiptId ?? '')) {
+      if ((cash || borrow || requireFunding || receiptId !== undefined) && !openRequestId.test(receiptId ?? '')) {
         return send(400, 'application/json', '{"message":"Invalid pack opening request."}');
       }
       if (preview) {
@@ -2063,12 +2494,35 @@ const server = http.createServer(async (req,res) => {
         const hold = accountHold(wallet);
         if (hold) return send(hold.status, 'application/json', JSON.stringify({ message: hold.error }));
         const rng = fairRng('packs');
-        const divisor = demoOddsDivisor(wallet);
         const drop = drawPack(pack, rng.integer);
-        if (divisor > 1 && rng.integer(divisor) !== 0) {
-          return json({ name: 'No drop', image: '/bolt.webp', cents: 0, rarity: 'common', previewOnly: true, fairness: rng.proof() });
-        }
         return json({ ...drop, previewOnly: true, fairness: rng.proof() });
+      }
+      if (cash) {
+        if (requireFunding) return send(403, 'application/json', '{"message":"Streamer funding cannot be used for cash openings."}');
+        const wallet = readLocalWallet(walletPath);
+        const restriction = accountHold(wallet);
+        if (restriction) return send(restriction.status, 'application/json', JSON.stringify({ message: restriction.error }));
+        const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
+        const highestDrop = pack.drops.reduce((largest, drop) => drop.weight > 0 ? Math.max(largest, drop.cents) : largest, 0);
+        const terms = cashTerms(pack.cents, highestDrop, borrow);
+        try {
+          const result = cashLedger.playInstant({
+            account: account.id, treasury: cashLedgerModule.gameReserveAccount, id: receiptId, game: 'packs',
+            signature: JSON.stringify({ packId: pack.id, borrow }), stake: terms.stake,
+            maxPayout: terms.payout, maxStake, dailyStake,
+          }, date => {
+            const rng = cashRng('packs');
+            const drop = drawPack(pack, rng.integer);
+            const borrowing = cashTerms(pack.cents, drop.cents, borrow);
+            const item = { ...drop, id: randomUUID(), pack: pack.name, packId: pack.id, date,
+              ...(borrow && { borrowing }), cashPayout: borrowing.payout, promoPayout: 0, fairness: rng.proof(), accountSaved: false };
+            return { result: item, payout: borrowing.payout };
+          });
+          return json({ ...result, cashBalanceCents: result.balanceCents });
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return send(409, 'application/json', JSON.stringify({ message: error.message }));
+        }
       }
       const saved = updateLocalWallet(walletPath, wallet => {
         const previous = receiptId && wallet.packOpenRequests?.[receiptId];
@@ -2085,8 +2539,8 @@ const server = http.createServer(async (req,res) => {
           if (restriction) return restriction;
           if (wallet.balanceCents < stake) return { error: 'Your balance is too low to open this pack.' };
           const rng = fairRng('packs');
-          const effectivePack = accountRole(wallet) === 'tester' ? withTesterPackOdds(pack, playOddsDivisor(wallet)) : pack;
-          const drop = drawPack(effectivePack, rng.integer);
+
+          const drop = drawPack(pack, rng.integer);
           const borrowing = cashTerms(pack.cents, drop.cents, borrow);
           const balance = wallet.balanceCents - stake + borrowing.payout;
           if (!Number.isSafeInteger(balance)) return { error: 'The payout exceeds the wallet balance limit.' };
@@ -2103,8 +2557,8 @@ const server = http.createServer(async (req,res) => {
         if (split?.error) return split;
         if (requireFunding && !split) return { error: 'Streamer funding is paused or no longer active.' };
         const rng = fairRng('packs');
-        const effectivePack = accountRole(wallet) === 'tester' ? withTesterPackOdds(pack, playOddsDivisor(wallet)) : pack;
-        const drop = drawPack(effectivePack, rng.integer);
+
+        const drop = drawPack(pack, rng.integer);
         if (split) {
           if (!receiptId) return { status: 400, error: 'Refresh to open from streamer funding.' };
           const settled = fundedPack(wallet, split, pack, drop, now, () => {});
@@ -2174,7 +2628,7 @@ const server = http.createServer(async (req,res) => {
       const welcome = reward === 'welcome';
       const level = welcome ? 1 : /^\d{1,3}$/.test(reward) ? Number(reward) : 0;
       if ((!welcome && !rankForPackSlot(level)) || rewardPacks[level - 1]?.id !== pack.id) return send(404, 'text/plain', 'Reward pack not found.');
-      const status = rewardPackStatus(account, account ? readLocalWallet(walletPath) : {}, rewardsEpoch, level, welcome, Date.now());
+      const status = rewardPackStatus(account, rewardWallet(), rewardsEpoch, level, welcome, Date.now());
       return send(200, 'text/html; charset=utf-8', openingPage(rewardPacks[level - 1], account, { level, kind: welcome ? 'welcome' : 'daily', status }));
     }
     if (route === createChunk && req.method === 'GET') {
@@ -2198,6 +2652,9 @@ const server = http.createServer(async (req,res) => {
       if (req.method === 'GET' && localApi[2] === undefined) return json(roomView(room, account));
       if (req.method === 'POST' && req.headers.origin === local) {
         if (room.sponsorship) {
+          if (hostedDemoOnly && localApi[2] !== 'cancel') {
+            return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
+          }
           let next;
           if (localApi[2] === 'cancel' && room.ownerId === account?.id) {
             next = cancelSponsoredBattle(room);
@@ -2225,21 +2682,28 @@ const server = http.createServer(async (req,res) => {
         if (hold && (recreate || !wallet.battleSettlements?.[room.id])) {
           return send(hold.status, 'application/json', JSON.stringify({ message: hold.error }));
         }
-        if (recreate) return json({ id: localBattles.recreate(room, account?.id).id });
-        const settle = room.ownerId ? (stake, roll) => settleBattleWallet(walletPath, room, stake, roll, account) : null;
-        const ownerDivisor = account && accountRole(readLocalWallet(walletPath)) === 'tester' ? playOddsDivisor(readLocalWallet(walletPath)) : 1;
-        const divisorForSeat = seat => seat === 0 ? ownerDivisor : 1;
+        const cashAvailable = Boolean(account && cashGameEnabled('battle'));
+        if (recreate) {
+          const cashRoom = cashAvailable && Boolean(room.cashPlay);
+          return json({ id: localBattles.recreate(room, account?.id, hostedDemoOnly && !cashRoom, cashRoom).id });
+        }
+        if (hostedDemoOnly && room.ownerId && !room.demoOnly && !room.result && (!room.cashPlay || !cashAvailable)) {
+          return send(403, 'application/json', JSON.stringify({ message: room.cashPlay ? cashPlayMessage : 'Create a new room to play this battle with cash.' }));
+        }
+        const settle = !room.ownerId || room.demoOnly ? null : room.cashPlay
+          ? (stake, roll) => settleCashBattle(wallet, room, stake, roll, account)
+          : (stake, roll) => settleBattleWallet(walletPath, room, stake, roll, account);
         let next;
         const clientSeed = fairness.requestedSeed(req);
         if (localApi[2] === undefined) {
-          next = localBattles.start(room, settle, clientSeed, undefined, divisorForSeat);
+          next = localBattles.start(room, settle, clientSeed);
         } else {
           const seat = Number(localApi[3]);
           const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
           if (!Number.isInteger(seat) || seat < 1 || seat >= count) {
             return send(400,'application/json',JSON.stringify({message:'Choose an open bot seat.'}));
           }
-          next = localBattles.callBot(room, seat, settle, clientSeed, divisorForSeat);
+          next = localBattles.callBot(room, seat, settle, clientSeed);
         }
         if (next.error) return send(next.status || 409, 'application/json', JSON.stringify({ message: next.error }));
         return json(roomView(next, account));
@@ -2261,7 +2725,7 @@ const server = http.createServer(async (req,res) => {
     const createBattle = req.method === 'POST' && remote.host === apiHost && remote.pathname === '/api/fight/save';
     const rollUpgrade = req.method === 'POST' && route === '/api/upgrader/roll';
     const flipCoin = req.method === 'POST' && route === '/api/coinflip';
-  if ((createBattle || rollUpgrade || flipCoin) && false) return send(403,'application/json',JSON.stringify({message:'Open the localhost page first.'}));
+    if ((createBattle || rollUpgrade || flipCoin) && req.headers.origin !== local) return send(403,'application/json',JSON.stringify({message:'Open the localhost page first.'}));
     if (!['GET','HEAD'].includes(req.method) && !createBattle && !rollUpgrade && !flipCoin && !(req.method === 'POST' && remote.pathname === '/api/box/list')) {
       return send(403,'application/json',JSON.stringify({ code:403, message:'Live actions are unavailable in capture replay.' }));
     }
@@ -2295,6 +2759,9 @@ const server = http.createServer(async (req,res) => {
         (action === 'start' ? step !== 0 || id !== roundId : step < 1)) {
         return send(400,'application/json',JSON.stringify({ message: 'Choose a side and a valid stake.' }));
       }
+      if (hostedDemoOnly && mode === 'balance' && !cashGameEnabled('coinflip')) {
+        return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
+      }
       const play = { id, roundId, side, mode, action, stake, step };
       const conflict = result => send(result.status || 409,'application/json',JSON.stringify({ message: result.error }));
       if (mode === 'demo') {
@@ -2309,7 +2776,7 @@ const server = http.createServer(async (req,res) => {
         const demo = demoCoinflips.get(demoKey) ?? (session ? newDemoWallet() : { balanceCents: 0 });
         play.demoBankroll = Boolean(session);
         const rng = action !== 'cashout' && !demo.coinflip?.receipts?.[id] ? fairRng('coinflip') : null;
-        const result = coinflip.applyPlay(demo, play, demoOddsDivisor(wallet), undefined, undefined, rng?.integer);
+        const result = coinflip.applyPlay(demo, play, 1, undefined, undefined, rng?.integer);
         if (result.error) return conflict(result);
         if (rng) result.round.fairness = rng.proof();
         if (session) {
@@ -2318,8 +2785,20 @@ const server = http.createServer(async (req,res) => {
           for (const key of receiptIds.slice(0, Math.max(0, receiptIds.length - 64))) delete demo.coinflip.receipts[key];
         }
         rememberDemo(demoCoinflips, demoKey, demo);
-        if (session) return json(result);
+        if (session || hostedDemoOnly) return json(result);
         return json({ ...coinflip.state(wallet), ...playWallet(wallet), demoActive: result.active, round: result.round });
+      }
+      if (hostedDemoOnly) {
+        if (!account) return conflict({ status: 401, error: 'Sign in to play with your balance.' });
+        const wallet = readLocalWallet(walletPath);
+        try {
+          const result = cashGames.playCoin(cashLedger, cashAction(account, wallet, 'coinflip', id, play),
+            play, cashRng, accountHold(wallet));
+          return json(visibleGameHistory({ ...result, cashBalanceCents: result.balanceCents }));
+        } catch (error) {
+          if (error instanceof cashLedgerModule.CashLedgerError) return conflict({ error: error.message });
+          throw error;
+        }
       }
       const result = updateLocalWallet(walletPath, wallet => {
         const now = Date.now();
@@ -2347,7 +2826,7 @@ const server = http.createServer(async (req,res) => {
           return paid;
         } : undefined;
         const rng = action !== 'cashout' && !previous ? fairRng('coinflip') : null;
-        const result = coinflip.applyPlay(wallet, play, playOddsDivisor(wallet), settle, split?.source, rng?.integer);
+        const result = coinflip.applyPlay(wallet, play, 1, settle, split?.source, rng?.integer);
         if (result.error) return result;
         if (rng) result.round.fairness = rng.proof();
         if (opening && !result.replayed) {
@@ -2366,7 +2845,7 @@ const server = http.createServer(async (req,res) => {
         }
         return { ...result, ...playWallet(wallet) };
       });
-      return result.error ? conflict(result) : json(result);
+      return result.error ? conflict(result) : json(visibleGameHistory(result));
     }
     if (rollUpgrade) {
       const fields = new URLSearchParams(body);
@@ -2402,8 +2881,26 @@ const server = http.createServer(async (req,res) => {
       if (practice && stake > practice.balanceCents) {
         return send(409, 'application/json', JSON.stringify({ message: 'Insufficient demo balance for Upgrade.' }));
       }
-      const rollRange = terms.rollRange * (mode === 'demo' ? demoOddsDivisor(wallet) : 1);
+      const { rollRange } = terms;
       const { winningTickets } = terms;
+      if (hostedDemoOnly && mode === 'balance') {
+        if (!account) return send(401, 'application/json', '{"message":"Sign in to play with your balance."}');
+        if (hold) return send(hold.status, 'application/json', JSON.stringify({ message: hold.error }));
+        try {
+          const options = cashAction(account, wallet, 'upgrader', id, { target: target.id, stake });
+          const result = cashLedger.playGame(options, () => ({ stake, maximum: target.cents }), () => {
+            const rng = cashRng('upgrader');
+            const ticket = rng.integer(rollRange);
+            const won = ticket < winningTickets;
+            return { payout: won ? target.cents : 0, result: { target, ticket, rollRange, winningTickets, won, fairness: rng.proof() },
+              qualifying: wagering.wagerCredit('upgrader', stake, Math.floor(target.cents * 100 / stake)) };
+          });
+          return json({ ...result, cashBalanceCents: result.balanceCents });
+        } catch (error) {
+          if (error instanceof cashLedgerModule.CashLedgerError) return send(409, 'application/json', JSON.stringify({ message: error.message }));
+          throw error;
+        }
+      }
       const rng = fairRng('upgrader');
       const ticket = rng.integer(rollRange);
       const won = ticket < winningTickets;
@@ -2428,10 +2925,13 @@ const server = http.createServer(async (req,res) => {
         const percent = fields.get('sponsor') ?? '0';
         if (!/^(?:0|[1-9][0-9]?|100)$/.test(percent)) throw Error('Choose a funding share from 0% to 100%.');
         const setup = localBattles.draft(fields, req.headers['x-local-battle-mode']);
+        const cashRoom = Boolean(creator && cashGameEnabled('battle') && fields.get('playMode') !== 'demo');
+        if (hostedDemoOnly && Number(percent)) throw Error('Funded battle sponsorship is unavailable.');
+        if (hostedDemoOnly && !cashRoom && setup.borrow) throw Error('Borrow is available for cash battles.');
         if (Number(percent) && setup.borrow) throw Error('Choose funding or Borrow for this battle.');
         if (!creator && (audience !== 'public' || setup.borrow || Number(percent))) throw Error('Sign in to use these battle settings.');
         const room = Number(percent) ? sponsoredRoom(creator, setup, audience, Number(percent), fields.get('requestId'))
-          : localBattles.create(setup, creator?.id, audience);
+          : localBattles.create(setup, creator?.id, audience, hostedDemoOnly && !cashRoom, cashRoom);
         if (room.error) return send(room.status, 'application/json', JSON.stringify({ code: room.status, message: room.error }));
         res.setHeader('X-Local-Battle-Location','/en/case-battles/' + room.id);
         return json({code:100000,message:'OK',data:{uuid:room.id}});
@@ -2460,10 +2960,10 @@ const server = http.createServer(async (req,res) => {
     const home = remote.origin === original && remote.pathname === '/en';
     const entry = records[[req.method,home ? original + '/en' : remote.href,variant,digest].join(' ')];
     if(variant==='rsc' && !entry && req.headers['next-router-prefetch'])return send(204,'text/plain','');
-    if(remote.pathname==='/api/fight/list' && remote.host===apiHost && (activityReset || Number(remote.searchParams.get('page')||1)===1)){
+    if(remote.pathname==='/api/fight/list' && remote.host===apiHost && (launchHistoryStart || activityReset || Number(remote.searchParams.get('page')||1)===1)){
       const firstPage = Number(remote.searchParams.get('page') || 1) === 1;
       const list=JSON.parse(read(listEntry));
-      if (activityReset) list.data.data = [];
+      if (launchHistoryStart || activityReset) list.data.data = [];
       const localRows=(firstPage ? visibleBattles().filter(publicBattle) : []).map(room=>{
         const {id,config,result,createdAt,bots=[]}=room;
         const picked=config.ids.map(id=>displayById.get(String(id)));
@@ -2482,9 +2982,20 @@ const server = http.createServer(async (req,res) => {
       for(const row of list.data.data){
         row.boxs_cover=Object.fromEntries(Object.entries(row.boxs_cover).map(([id,cover])=>[id,displayById.get(id)?.cover ?? cover]));
       }
-      list.data.data.unshift(...localRows);return json(list);
+      list.data.data.unshift(...localRows);
+      if (launchHistoryStart) {
+        const count = localRows.length;
+        Object.assign(list.data, { current_page: firstPage ? 1 : Number(remote.searchParams.get('page')), last_page: 1,
+          from: count ? 1 : null, to: count || null, total: visibleBattles().filter(publicBattle).length,
+          next_page_url: null, prev_page_url: null, links: [], t1: 0, t2: 0 });
+        list.data.last_page_url = list.data.first_page_url;
+      }
+      return json(list);
     }
     if (variant==='rsc' && !entry && req.method==='GET') return send(204,'text/plain','');
+    if (launchHistoryStart && remote.host === apiHost && ['/api/box/record2', '/api/fight/bestRecord'].includes(remote.pathname)) {
+      return json({ code: 100000, message: '', data: [] });
+    }
     if (entry) {
       let data = read(entry);
       if (remote.host === apiHost && remote.pathname === '/api/box/detail') {
@@ -2500,6 +3011,26 @@ const server = http.createServer(async (req,res) => {
       if (/^(text\/|application\/(javascript|json))/.test(entry.type) || entry.type.includes('svg')) {
         data = data.toString('utf8');
         if (home || !entry.type.includes('text/html')) data = localize(data);
+        if (home) {
+          const config = raceConfig('monthly');
+          const month = raceWindow(Date.now(), config.epoch, true);
+          const pool = racePrizes(month, config, readRaceJournal(monthlyRaceFile)[month])
+            .reduce((total, prize) => total + prize, 0);
+          const amount = new Intl.NumberFormat('en-US').format(pool / 100);
+          data = data.replace(String.raw`\"children\":\"62,000\"}]]}],\" Race\"`,
+            String.raw`\"children\":\"${amount}\"}]]}],\" Monthly Race\"`)
+            .replaceAll(String.raw`\"href\":\"/race\"`, String.raw`\"href\":\"/en/race?period=monthly\"`)
+            .replace('animate-fade-in-up whitespace-nowrap text-2xl font-bold opacity-0 @sm:text-3xl @md:text-4xl',
+              'animate-fade-in-up leading-tight text-2xl font-bold opacity-0 @sm:text-3xl @md:text-4xl')
+            .replace('Play any game to join our weekly and monthly races. On ThunderDraw, rank by spend to win generous prizes.',
+              'Climb the monthly leaderboard through qualifying play.');
+          for (const [captured, current] of homeDropCopy) data = data.replaceAll(captured, current);
+          if (!paymentsEnabled) {
+            for (const [captured, current] of homePaymentCopy) {
+              data = data.replaceAll(captured, cashLedger ? 'Open Wallet to see available payment methods.' : current);
+            }
+          }
+        }
         // The captured battle list has a third-party live feed. The local replay serves the list over HTTP.
         if (remote.origin === original && /^\/_next\/static\/immutable\/chunks\/(?:08qthn9vq48sa|2s_t36a_2al3o)\.js$/.test(remote.pathname)) {
           data = data.replace(/"BATTLE_LIST_WS_URL",0,[a-zA-Z_$][\w$]*/, '"BATTLE_LIST_WS_URL",0,""');
@@ -2518,7 +3049,7 @@ const server = http.createServer(async (req,res) => {
       if(absent.has(target.href))return recoverImage(absent.get(target.href),send);
       const asset = target.origin === original && mirrorAssets.get(target.pathname);
       if (asset && asset.type.startsWith('image/')) return send(200,asset.type,fs.readFileSync(asset.filename));
-      const savedImage = records['GET ' +target.href + ' page ' + emptyBody];
+      const savedImage = records['GET ' + target.href + ' page ' + emptyBody];
       if (savedImage && savedImage.type.startsWith('image/')) return send(200,savedImage.type,read(savedImage));
     }
     if (remote.pathname === '/api/box/list') {
@@ -2545,8 +3076,11 @@ const server = http.createServer(async (req,res) => {
   }
 });
 
-const host = '0.0.0.0';
-const preferredPort = Number(process.env.PORT) || 3000;
+const host = publicOrigin ? '0.0.0.0' : '127.0.0.1';
+const preferredPort = Number(publicOrigin ? (process.env.PORT ?? 10000) : (process.env.THUNDERDRAW_PORT ?? 50444));
+if (!Number.isInteger(preferredPort) || preferredPort < 0 || preferredPort > 65535 || (onRender && preferredPort === 0)) {
+  throw new Error('Invalid server port.');
+}
 let triedFallback = false;
 
 server.on('listening', () => {
@@ -2569,18 +3103,18 @@ server.on('listening', () => {
   } else if (resetRequested) {
     console.log('The activity reset has already been applied.');
   }
-  local = (process.env.THUNDERDRAW_PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL || ('http://' + host + ':' + server.address().port)).replace(/\/$/, '');
+  local = publicOrigin?.origin || 'http://' + host + ':' + server.address().port;
   const start = local + '/en';
-  console.log('Server running on port ' + server.address().port);
   console.log(start);
+  if (publicOrigin) console.log('Server running on port ' + server.address().port);
   if (googleAuth.configured) console.log('Google OAuth redirect URI: ' + googleAuth.callback(local));
 });
 
 server.on('error', error => {
-  if (error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
+  if (!publicOrigin && error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
     triedFallback = true;
     console.log('Port ' + preferredPort + ' is in use. Trying a free port.');
-    server.listen(0, '0.0.0.0');
+    server.listen(0, host);
     return;
   }
   console.error('ThunderDraw could not start: ' + error.message);
@@ -2591,5 +3125,48 @@ server.requestTimeout = 30_000;
 server.headersTimeout = 10_000;
 server.keepAliveTimeout = 5_000;
 server.maxHeadersCount = 100;
+
+function startManualCashier() {
+  const problems = [];
+  const adminIds = (process.env.THUNDERDRAW_ADMIN_IDS || '').split(',').map(id => id.trim().toLowerCase());
+  if (!publicOrigin) problems.push('Set THUNDERDRAW_PUBLIC_ORIGIN to the public HTTPS origin.');
+  if (!runtimePath) problems.push('Set THUNDERDRAW_DATA_DIR to the existing persistent disk directory.');
+  if (!adminIds.some(id => /^[a-f0-9]{64}$/.test(id))) {
+    problems.push('Set THUNDERDRAW_ADMIN_IDS to a comma-separated list of full 64-character account IDs.');
+  } else if (runtimePath) {
+    const hasCashier = profiles.list().some(profile => isAdmin(profile, profiles.list) &&
+      readLocalWallet(accountWalletPath(profile.id)).profileSecurity?.totp);
+    if (!hasCashier) problems.push('At least one configured admin must exist on that disk and have an authenticator enabled.');
+  }
+  if (runtimePath && !Object.values(activeDepositAddresses(depositSettings())).some(networks => Object.keys(networks).length)) {
+    problems.push('Configure at least one valid DEPOSIT_*_ADDRESS.');
+  }
+  if (problems.length) return problems;
+  const storage = fs.realpathSync(runtimePath);
+  const ledgerFile = process.env.THUNDERDRAW_CASH_LEDGER || path.join(storage, 'cash.sqlite');
+  if (!path.isAbsolute(ledgerFile) || fs.realpathSync(path.dirname(ledgerFile)) !== storage ||
+      fs.existsSync(ledgerFile) && fs.lstatSync(ledgerFile).isSymbolicLink()) {
+    return ['THUNDERDRAW_CASH_LEDGER must point to a file directly under THUNDERDRAW_DATA_DIR.'];
+  }
+  cashLedgerModule = require('./cash-ledger.cjs');
+  cashLedger = cashLedgerModule.openCashLedger(ledgerFile);
+  return [];
+}
+
+if (manualCashEnabled) {
+  try {
+    for (const problem of startManualCashier()) console.error('Cashier disabled: ' + problem);
+  } catch (error) {
+    cashLedger = undefined;
+    // Leave the service running and keep player-facing payment routes closed.
+    const code = typeof error.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? ' (' + error.code + ')' : '';
+    console.error('Cashier disabled: could not open or check the cash configuration' + code + '. Check disk access and the ledger path.');
+  }
+}
+
+if (cashPlayRequested) {
+  const problem = cashPlayProblem();
+  console[problem ? 'error' : 'log'](problem ? 'Cash play disabled: ' + problem : 'Cash play enabled.');
+}
 
 server.listen(preferredPort, host);
