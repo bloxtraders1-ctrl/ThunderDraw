@@ -43,6 +43,7 @@ const statIcons = [
   'M4 6h12v10H4zm3 10V8m3 8V8m3 8V8M2 6l8-4 8 4'
 ];
 const notices = {
+  googleAccountRequired: 'This Google account is not linked to an existing ThunderDraw account. You can create an account with email.',
   setup: 'Google sign-in needs a local configuration. You can sign in with email here.',
   expired: 'Your Google sign-in expired. Try again.',
   factorExpired: 'Your verification session ended. Sign in again for a new code prompt.',
@@ -79,8 +80,7 @@ function authControls(mode, configured, referral, status, initial) {
   return `<div class="td-auth-pane" data-auth-pane="${mode}"${(initial || 'signin') === mode ? '' : ' hidden'}>
     <h2>${signingUp ? 'Create your account' : 'Sign in to ThunderDraw'}</h2>
     ${initial === mode ? notice(status) : ''}
-    ${configured ? `<a class="td-google-button" data-google-start href="/auth/google/start${signingUp && referral ? '?ref=' + escapeHTML(referral) : ''}"
-      ${signingUp ? 'data-google-signup' : ''}>Continue with Google</a><div class="td-auth-divider">or continue with email</div>` : ''}
+    ${configured && !signingUp ? '<a class="td-google-button" data-google-start href="/auth/google/start">Continue with Google</a><div class="td-auth-divider">or continue with email</div>' : ''}
     <form method="post" action="/auth/${signingUp ? 'signup' : 'signin'}" data-thunder-auth>
       ${signingUp ? '<label>Display name<input name="name" autocomplete="nickname" minlength="2" maxlength="32" required></label>' : ''}
       <label>Email<input name="email" type="email" autocomplete="email" maxlength="254" required></label>

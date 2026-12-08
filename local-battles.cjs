@@ -7,8 +7,7 @@ const { validate, makeBattle, seatCount, speeds, formats } = require('./battle-e
 const fairness = require('./fairness.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 
-module.exports = function localBattles(catalog, previousPrices) {
-  const file = path.join(__dirname, 'local-battles.json');
+module.exports = function localBattles(catalog, previousPrices, file = path.join(__dirname, 'local-battles.json')) {
   const hasSavedRooms = fs.existsSync(file);
   const saved = hasSavedRooms ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
   const legacyTime = saved.reduce((earliest, room) => Math.min(earliest, room.createdAt ?? earliest),

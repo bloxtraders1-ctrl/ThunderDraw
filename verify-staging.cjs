@@ -93,7 +93,7 @@ async function run() {
     methods.map(({ currency, network })=>currency+' · '+network));
   for (const { address } of methods) { assert(!body.includes(address)); assert(!homeHtml.includes(address)); }
   assert.equal((await fetch(origin+'/wallet-deposit.cjs')).status,404);
-  for (const endpoint of ['/auth/deposit','/auth/withdraw-cash','/auth/withdraw-affiliate','/auth/tip']) {const r=await fetch(origin+endpoint,{method:'POST',headers:{origin,cookie},body:new URLSearchParams({amount:'100'})});assert.equal(r.status,403,endpoint);}
+  for (const endpoint of ['/auth/deposit','/auth/withdraw-cash','/auth/withdraw-affiliate']) {const r=await fetch(origin+endpoint,{method:'POST',headers:{origin,cookie},body:new URLSearchParams({amount:'100'})});assert.equal(r.status,403,endpoint);}
   assert.equal((await fetch(origin+'/Noope-admin',{headers:{cookie}})).status,404);
   for(const route of ['/en','/en/mystery-boxes','/en/mystery-boxes/3','/en/case-battles','/en/case-battles/create','/en/limbo']) {const r=await fetch(origin+route,{headers:{cookie}}); assert.equal(r.status,200,route);const html=await r.text();assert.match(html,/Virtual credits only/,route);assert.doesNotMatch(html,/PRIVATE STAGING/,route);}
   console.log('PASS: production startup blocked; health, security headers, signup and sign-in, virtual wallet, four crypto icons and private addresses, staged payments and OAuth disabled, uncapped tips and 5× turnover, admin default-deny, six main page routes.');

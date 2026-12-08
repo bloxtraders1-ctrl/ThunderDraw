@@ -1,37 +1,21 @@
 'use strict';
 
-// Local testing or authenticated Render preview only. No real-money launch switch exists.
-const hostedPreview = process.env.THUNDERDRAW_HOSTED_PREVIEW === '1';
-let previewOrigin, previewPort, previewCredential;
-if (process.env.THUNDERDRAW_PUBLIC === '1' ||
-    (process.env.NODE_ENV === 'production' && !hostedPreview)) {
-  console.error('Production startup blocked: independent security, wallet, and regulatory review required.');
+const { readHostedPreview } = require('./hosted-preview.cjs');
+let hosted;
+try { hosted = readHostedPreview(process.env); }
+catch (error) {
+  console.error('Cannot start hosted preview: ' + error.message);
   process.exit(1);
 }
-if (hostedPreview) {
-  try {
-    const origin = new URL(process.env.RENDER_EXTERNAL_URL || '');
-    const password = process.env.THUNDERDRAW_PREVIEW_PASSWORD || '';
-    previewPort = Number(process.env.PORT);
-    if (process.env.RENDER !== 'true' || origin.protocol !== 'https:' ||
-        !/^[a-z0-9-]+\.onrender\.com$/.test(origin.hostname) || origin.port ||
-        origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash ||
-        !/^[a-f0-9]{48,128}$/i.test(password) ||
-        !Number.isInteger(previewPort) || previewPort < 1 || previewPort > 65535) {
-      throw new Error('Invalid preview settings');
-    }
-    previewOrigin = origin.origin;
-    previewCredential = 'Basic ' + Buffer.from('preview:' + password, 'utf8').toString('base64');
-  } catch {
-    console.error('Hosted preview blocked: configure Render URL, port, and a random hex preview password (at least 48 characters).');
-    process.exit(1);
-  }
+if ((!hosted && process.env.NODE_ENV === 'production') || process.env.THUNDERDRAW_PUBLIC === '1') {
+  console.error('Production startup blocked: independent security, wallet, and regulatory review required.');
+  process.exit(1);
 }
 
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const { createHash, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
+const { createHash, randomInt, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 
 const capture = path.join(__dirname, 'browser');
@@ -84,16 +68,21 @@ const { createLiveChat, chatAccess, trackChatWager } = require('./live-chat.cjs'
 const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('./chat-players.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const enrolments = new Map();
-const accountsDirectory = path.join(__dirname, '.td-accounts');
+const dataDirectory = hosted?.directory || __dirname;
+const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
-const googleAuth = require('./google-auth.cjs').createGoogleAuth(__dirname, profiles, (request, account) => {
+const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
   try {
     captureAddress(request, process.env.THUNDERDRAW_TRUSTED_PROXY, accountsDirectory,
       update => updateLocalWallet(accountWalletPath(account.id), update), Date.now());
   } catch {
     console.error('Could not record sign-in review metadata.');
   }
-}, id => Boolean(readLocalWallet(accountWalletPath(id)).profileSecurity?.totp));
+}, id => Boolean(readLocalWallet(accountWalletPath(id)).profileSecurity?.totp), {
+  secureCookies: Boolean(hosted),
+  clientId: hosted ? process.env.THUNDERDRAW_GOOGLE_CLIENT_ID : '',
+  clientSecret: hosted ? process.env.THUNDERDRAW_GOOGLE_CLIENT_SECRET : '',
+});
 const demoCoinflips = new Map();
 const demoUpgrades = new Map();
 const demoHouseGames = new Map();
@@ -105,7 +94,7 @@ function rememberDemo(sessions, key, value) {
   sessions.set(key, value);
   if (sessions.size > 128) sessions.delete(sessions.keys().next().value);
 }
-const localWalletPath = path.join(__dirname, 'local-upgrader.json');
+const localWalletPath = path.join(dataDirectory, 'local-upgrader.json');
 const accountWalletPath = id => path.join(accountsDirectory, id + '.json');
 const raceFile = path.join(accountsDirectory, 'weekly-races.json');
 const monthlyRaceFile = path.join(accountsDirectory, 'monthly-races.json');
@@ -614,7 +603,7 @@ const absent = new Map(Object.entries(external).map(([key,url])=>[url,key]));
 const {formats,modes,speeds,jackpotRoundChances} = require('./battle-engine.cjs');
 const brand = fs.readFileSync(path.join(__dirname,'product/logo.webp'));
 const originalPrices = new Map(packData.map(pack => [pack.id, Math.round(Number(pack.openingPriceBean) * 100)]));
-const localBattles = require('./local-battles.cjs')(catalog, originalPrices);
+const localBattles = require('./local-battles.cjs')(catalog, originalPrices, path.join(dataDirectory, 'local-battles.json'));
 const visibleBattles = () => localBattles.list().filter(room => !activityReset?.hiddenRooms.has(room.id));
 const publicBattle = room => !room.cancelled && (room.audience ?? 'public') === 'public';
 const utcBattleDay = now => Math.floor(now / 86_400_000);
@@ -976,7 +965,7 @@ function siteHeader(route, account, query) {
         </svg>
       </button>
       ${account ? walletPages.headerDeposit(wallet, activeDepositAddresses(depositSettings())) : ''}
-      ${accountPages.headerAccount(account, route, false, isAdmin(account, profiles.list) ? adminRoute : '',
+      ${accountPages.headerAccount(account, route, googleAuth.configured, isAdmin(account, profiles.list) ? adminRoute : '',
         wallet && accountRole(wallet) === 'streamer', {
           initial, status: query.get('status'), referral: initial === 'signup' ? profiles.invite(query.get('ref')) || '' : ''
         })}
@@ -1066,7 +1055,7 @@ function drawPack(pack, draw = randomInt) {
 
 const pending=new Map();
 async function recoverImage(key,send,frameless=false){
-  const dir=path.join(__dirname,'recovered'),file=path.join(dir,key);
+  const dir=path.join(dataDirectory,'recovered'),file=path.join(dir,key);
   if(fs.existsSync(file))return send(200,'image/webp',fs.readFileSync(file));
   if(!pending.has(key))pending.set(key,(async()=>{
     try{
@@ -1082,36 +1071,7 @@ async function recoverImage(key,send,frameless=false){
   if(frameless)return send(200,'image/svg+xml','<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path fill="#7593a8" d="m69 24-31 42h20l-10 28 34-44H62z"/><text x="60" y="109" text-anchor="middle" fill="#aab9c5" font-family="sans-serif" font-size="9">Artwork unavailable</text></svg>');
   return send(200,'image/svg+xml','<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160"><rect x="19" y="8" width="122" height="144" rx="9" fill="#232f3b" stroke="#6989a2"/><path fill="#78bff9" d="m89 32-35 49h22l-9 29 38-52H82z"/><text x="80" y="134" text-anchor="middle" fill="#c1d1dc" font-family="sans-serif" font-size="12">Photo unavailable</text></svg>');
 }
-// All application requests in hosted preview require authentication, including assets and APIs.
-// The exact health endpoint alone is available to Render without credentials.
-function allowPreviewRequest(req, res) {
-  if (!hostedPreview) return true;
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-  if (req.method === 'GET' && req.url === '/healthz') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({status:'ok', environment:'private-preview', paymentsEnabled:false}));
-    return false;
-  }
-  if (req.headers.host !== new URL(previewOrigin).host) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' });
-    res.end('Invalid preview host.');
-    return false;
-  }
-  const given = Buffer.from(typeof req.headers.authorization === 'string' ? req.headers.authorization : '');
-  const expected = Buffer.from(previewCredential);
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-    res.writeHead(401, { 'Content-Type': 'text/plain', 'WWW-Authenticate': 'Basic realm="ThunderDraw test preview", charset="UTF-8"' });
-    res.end('Private preview: authentication required. Virtual credits only.');
-    return false;
-  }
-  // The preview password is not a ThunderDraw application or creator API credential.
-  delete req.headers.authorization;
-  return true;
-}
-
 const server = http.createServer(async (req,res) => {
-  if (!allowPreviewRequest(req, res)) return;
   let route;
   let account;
   let url;
@@ -1173,19 +1133,35 @@ const server = http.createServer(async (req,res) => {
   };
   const json = data => send(200,'application/json',localize(JSON.stringify(data)));
   try {
-    if (req.headers.host !== new URL(local).host) return send(403,'text/plain','Localhost only.');
+    if (hosted ? !hosted.hosts.has(req.headers.host) : req.headers.host !== new URL(local).host) {
+      return send(403,'text/plain','Unrecognized host.');
+    }
     if (!req.url.startsWith('/') || req.url.startsWith('//')) return send(400,'text/plain','Invalid request target.');
     url = new URL(req.url,local);
     if (url.origin !== local) return send(400,'text/plain','Invalid request target.');
     route = url.pathname;
+    if (hosted && route === '/healthz' && req.method === 'GET') {
+      return send(200, 'application/json', JSON.stringify({ status: 'ok', environment: 'hosted-preview', paymentsEnabled: false }));
+    }
+    if (hosted && !hosted.acceptsAuthorization(req.headers.authorization)) {
+      res.setHeader('WWW-Authenticate', 'Basic realm="ThunderDraw private preview", charset="UTF-8"');
+      return send(401, 'text/plain; charset=utf-8', 'Use the private preview credentials.');
+    }
+    if (hosted && req.headers.host !== url.host && ['GET', 'HEAD'].includes(req.method)) {
+      return redirectTo(res, url.href);
+    }
     // Block internal files and runtime data paths.
     let decodedPath;
     try { decodedPath = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); } catch { return send(400,'text/plain','Invalid path.'); }
     if (/(?:^|\/)(?:\.td-accounts|\.git|\.env|browser|recovered|node_modules)(?:\/|$)/i.test(decodedPath) || /(?:^|\/)(?:google-auth\.local\.json|local-upgrader\.json|local-battles\.json|package\.json|LAUNCH-READINESS\.md)(?:\/|$)/i.test(decodedPath) || /\.(?:cjs|pem|key|sqlite|db|log|zip)(?:\/|$)/i.test(decodedPath)) return send(404,'text/plain','Page not found.');
     if (route === '/_local/staging.css' && req.method === 'GET') return send(200, 'text/css; charset=utf-8', fs.readFileSync(path.join(__dirname, 'product', 'staging.css')));
     if (route === '/healthz' && req.method === 'GET') return send(200, 'application/json', JSON.stringify({status:'ok', environment:'staging', paymentsEnabled:false}));
-    if (/^\/auth\/(?:deposit|withdraw(?:-cash|-affiliate)?|tip)\/?$/i.test(route)) return send(403, 'application/json', JSON.stringify({message:'Real-money payments and transfers are unavailable.'}));
-    if (/^\/(?:en\/)?auth\/google(?:\/|$)/i.test(route)) return send(403, 'text/plain', 'Google sign-in is unavailable. Sign in with your email.');
+    if (/^\/auth\/(?:deposit|withdraw(?:-cash|-affiliate)?)\/?$/i.test(route)) return send(403, 'application/json', JSON.stringify({message:'Real-money payments and transfers are unavailable.'}));
+    if (/^\/(?:en\/)?auth\/google(?:\/|$)/i.test(route)) {
+      if (!googleAuth.configured || req.method !== 'GET') {
+        return send(403, 'text/plain', 'Google sign-in is unavailable for this request.');
+      }
+    }
     let routeName;
     try { routeName = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); }
     catch { return send(400, 'text/plain', 'Invalid path.'); }
@@ -1785,11 +1761,13 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && /^\/en\/auth\/google\/(?:start|callback)$/.test(route)) {
       return redirectTo(res, route.slice('/en'.length) + url.search);
     }
-        if (route === '/auth/google/start' && req.method === 'GET') return googleAuth.start(req, res, local, url.searchParams);
+    if (route === '/auth/google/start' && req.method === 'GET') return googleAuth.start(req, res, local, url.searchParams);
     if (route === '/auth/google/callback' && req.method === 'GET') return await googleAuth.finish(req, res, local, url.searchParams);
     if (route === '/auth/tip' && req.method === 'POST') {
       if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open the ThunderDraw wallet.');
-      const fields = await credentialFields(req);
+      let fields;
+      try { fields = await credentialFields(req); }
+      catch { return send(400, 'text/plain; charset=utf-8', 'Invalid tip request.'); }
       const result = tipAccount(account, fields.get('username') || '', fields.get('id'), wagering.parseTipAmount(fields.get('amount')));
       if (!result.error) return redirectTo(res, '/en/wallet?tab=tip&status=sent');
       route = '/en/wallet';
@@ -2562,8 +2540,8 @@ const server = http.createServer(async (req,res) => {
   }
 });
 
-const host = hostedPreview ? '0.0.0.0' : '127.0.0.1';
-const preferredPort = hostedPreview ? previewPort : (Number(process.env.THUNDERDRAW_PORT) || 0);
+const host = hosted ? '0.0.0.0' : '127.0.0.1';
+const preferredPort = hosted?.port ?? (Number(process.env.THUNDERDRAW_PORT) || 0);
 let triedFallback = false;
 
 server.on('listening', () => {
@@ -2586,15 +2564,16 @@ server.on('listening', () => {
   } else if (resetRequested) {
     console.log('The activity reset has already been applied.');
   }
-  local = hostedPreview ? previewOrigin : 'http://' + host + ':' + server.address().port;
+  local = hosted?.origin || 'http://' + host + ':' + server.address().port;
   const start = local + '/en';
+  if (hosted) console.log('ThunderDraw preview listening on port ' + server.address().port);
   console.log(start);
   if (googleAuth.configured) console.log('Google OAuth redirect URI: ' + googleAuth.callback(local));
-  if (process.platform === 'win32') execFile('explorer.exe', [start]);
+  if (!hosted && process.platform === 'win32') execFile('explorer.exe', [start]);
 });
 
 server.on('error', error => {
-  if (!hostedPreview && error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
+  if (!hosted && error.code === 'EADDRINUSE' && preferredPort && !triedFallback && !resetRequested) {
     triedFallback = true;
     console.log('Port ' + preferredPort + ' is in use. Trying a free port.');
     server.listen(0, host);

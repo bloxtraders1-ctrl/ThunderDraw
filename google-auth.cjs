@@ -1,28 +1,14 @@
 'use strict';
 
 const { createHash, createPublicKey, randomBytes, verify } = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
 
-const flowCookie = 'td_google_flow';
-const sessionCookie = 'td_session';
-const factorCookie = 'td_factor';
 const flowLifetime = 600;
 const sessionLifetime = 12 * 3600;
 const randomToken = () => randomBytes(32).toString('base64url');
 const digest = (value, encoding) => createHash('sha256').update(value).digest(encoding);
 
-function readConfig() {
-  // Do not load real OAuth credentials in the isolated staging release.
-  return { clientId: '', clientSecret: '' };
-}
-
 function getCookie(req, name) {
   return req.headers.cookie?.match(new RegExp('(?:^|;\\s*)' + name + '=([\\w-]{43})(?=;|$)'))?.[1];
-}
-
-function setCookie(res, name, value, maxAge) {
-  res.appendHeader('Set-Cookie', `${name}=${value}; Max-Age=${maxAge}; Path=/; HttpOnly; SameSite=Lax`);
 }
 
 function redirect(res, destination) {
@@ -87,8 +73,15 @@ async function identity(idToken, clientId, nonce) {
   };
 }
 
-function createGoogleAuth(directory, profiles, onSignIn = () => {}, needsFactor = () => false) {
-  const { clientId, clientSecret } = readConfig(directory);
+function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => false, { secureCookies = false, clientId = '', clientSecret = '' } = {}) {
+  const cookieName = name => secureCookies ? '__Host-' + name : name;
+  const flowCookie = cookieName('td_google_flow');
+  const sessionCookie = cookieName('td_session');
+  const factorCookie = cookieName('td_factor');
+  function setCookie(res, name, value, maxAge) {
+    const secure = secureCookies ? '; Secure' : '';
+    res.appendHeader('Set-Cookie', `${name}=${value}; Max-Age=${maxAge}; Path=/; HttpOnly; SameSite=Lax${secure}`);
+  }
   const configured = /^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId) && Boolean(clientSecret);
   const flows = new Map();
   const sessions = new Map();
@@ -191,7 +184,9 @@ function createGoogleAuth(directory, profiles, onSignIn = () => {}, needsFactor 
           grant_type: 'authorization_code', code_verifier: flow.verifier
         })
       });
-      const account = profiles.google(await identity(tokens.id_token, clientId, flow.nonce), flow.referral);
+      const verified = await identity(tokens.id_token, clientId, flow.nonce);
+      const account = profiles.get(verified.id);
+      if (account?.provider !== 'google') return authError(res, local, flow.next, flow.mode, 'googleAccountRequired');
       return redirect(res, signIn(req, res, account, flow.next || '/en/account'));
     } catch {
       return authError(res, local, flow.next, flow.mode, 'failed');

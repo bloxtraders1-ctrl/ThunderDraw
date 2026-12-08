@@ -28,7 +28,22 @@ function depositOptions(tiers) {
 }
 
 function walletBody(dialog, wallet, addresses, message = '', error = false, tab = 'deposit') {
-  return `<div class="td-deposit-panel"><header class="td-deposit-heading"><h2>Wallet</h2>${dialog ? '<button type="button" class="td-deposit-close" data-close-deposit aria-label="Close wallet">×</button>' : ''}</header><section class="td-staging-wallet"><p><strong>Virtual balance: $<span data-wallet-balance>${credits(wallet.balanceCents || 0)}</span></strong></p><p>These are non-withdrawable virtual credits. Live chat tips use virtual credits. Deposits and withdrawals are unavailable.</p></section></div>`;
+  return `<div class="td-deposit-panel">
+    <header class="td-deposit-heading"><h2>Wallet</h2>${dialog ? '<button type="button" class="td-deposit-close" data-close-deposit aria-label="Close wallet">×</button>' : ''}</header>
+    <section class="td-staging-wallet">
+      <p><strong>Virtual balance: $<span data-wallet-balance>${credits(wallet.balanceCents || 0)}</span></strong></p>
+      <p>These are non-withdrawable virtual credits. Deposits and withdrawals are unavailable.</p>
+      ${dialog ? '<a class="td-account-button" href="/en/wallet?tab=tip">Send a tip</a>' : `
+        <div class="td-auth-pane"><form method="post" action="/auth/tip">
+          <h3>Send a tip</h3>
+          ${message ? `<p role="${error ? 'alert' : 'status'}">${escapeHTML(message)}</p>` : ''}
+          <input type="hidden" name="id" value="${randomUUID()}">
+          <label>Player name or #account code<input name="username" maxlength="64" required></label>
+          <label>Amount in credits<input name="amount" type="number" min="${minTip / 100}" step="0.01" inputmode="decimal" required></label>
+          <button class="td-account-button" type="submit">Send tip</button>
+        </form></div>`}
+    </section>
+  </div>`;
 }
 
 function fundingSummary(wallet) {
