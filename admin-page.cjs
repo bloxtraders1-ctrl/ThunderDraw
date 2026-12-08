@@ -11,7 +11,10 @@ const { minimumClaimTurnover } = require('./streamer-funding.cjs');
 const { depositAddresses } = require('./wallet-deposit.cjs');
 
 const adminRoute = '/Noope-admin';
-const stagingAdminId = process.env.THUNDERDRAW_STAGING_ADMIN_ID || '';
+const hosted = process.env.RENDER === 'true' || Boolean(process.env.THUNDERDRAW_PUBLIC_ORIGIN) || process.env.NODE_ENV === 'production';
+const configuredAdminIds = new Set((process.env.THUNDERDRAW_ADMIN_IDS ??
+  (hosted ? '' : process.env.THUNDERDRAW_STAGING_ADMIN_ID || '')).split(',')
+  .map(id => id.trim().toLowerCase()).filter(id => /^[a-f0-9]{64}$/.test(id)));
 const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 const accountCode = id => id.slice(0, 12).toUpperCase();
 const readableDate = value => Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? dateFormat.format(value) : '—';
@@ -43,7 +46,7 @@ const noticeText = {
 const flagTypes = { address: 'Shared withdrawal address', ip: 'Shared sign-in IP', deposit: 'Repeated deposit TXID' };
 
 function isAdmin(requester, listAccounts) {
-  return Boolean(requester && /^[a-f0-9]{64}$/.test(stagingAdminId) && requester.id === stagingAdminId && listAccounts().some(account => account.id === requester.id));
+  return Boolean(requester && configuredAdminIds.has(requester.id) && listAccounts().some(account => account.id === requester.id));
 }
 
 function copyField(label, value) {
@@ -158,7 +161,7 @@ function userDetail(account, actor) {
         <h3>Manual bounty credit</h3>${hidden('operation', 'vip-bounty')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
         <label>Amount (USD)<input name="bounty" type="number" min=".01" max="10000" step=".01" required></label>
         <button class="td-admin-secondary">Credit wager bounty</button>
-      </form>` : '<p>VIP eligibility requires a single approved deposit of $1,500 or more.</p>'}
+      </form>` : `<p>VIP eligibility requires a single approved deposit of ${dollars(vip.minimumVipDeposit(Date.now()))} or more.</p>`}
     </div>
   </section>`;
 }

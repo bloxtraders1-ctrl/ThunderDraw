@@ -4,6 +4,10 @@ const { accountRole, accountHold, parseDollars, audit } = require('./account-con
 const { requireWager } = require('./wager-policy.cjs');
 
 const qualifyingDeposit = 150000;
+const joinOfferStart = Date.UTC(2026, 11, 7);
+const joinOfferEnd = Date.UTC(2026, 11, 16);
+const joinOfferActive = (now = Date.now()) => now >= joinOfferStart && now < joinOfferEnd;
+const minimumVipDeposit = (now = Date.now()) => joinOfferActive(now) ? qualifyingDeposit / 2 : qualifyingDeposit;
 const maxLossback = 20;
 const milestones = [[50000,100],[100000,200],[200000,400],[500000,800],[1000000,1500],[1500000,2500],[2000000,3500],[3500000,5000],[7000000,10000]]
   .map(([target, reward]) => ({ target: target * 100, reward: reward * 100 }));
@@ -85,7 +89,7 @@ function recordBounty(wallet, month, qualified, now) {
 }
 
 const isVip = wallet => accountRole(wallet) === 'vip-user';
-const eligible = wallet => (wallet.deposits || []).some(deposit => deposit.cents >= qualifyingDeposit);
+const eligible = (wallet, now = Date.now()) => (wallet.deposits || []).some(deposit => deposit.cents >= minimumVipDeposit(now));
 const monthKey = now => new Date(now).toISOString().slice(0, 7);
 const defaults = { lossback: 0, depositBonus: 0 };
 const settings = wallet => wallet.vip?.settings ?? defaults;
@@ -167,4 +171,4 @@ function adminVip(wallet, fields, actor, now) {
   return {};
 }
 
-module.exports = { qualifyingDeposit, maxLossback, milestones, bountyTiers, bountyCap, currentBounty, monthlyMilestones, isVip, eligible, settings, reward, recordVip, claimLossback, approveVipDeposit, adminVip };
+module.exports = { qualifyingDeposit, joinOfferActive, minimumVipDeposit, maxLossback, milestones, bountyTiers, bountyCap, currentBounty, monthlyMilestones, isVip, eligible, settings, reward, recordVip, claimLossback, approveVipDeposit, adminVip };
