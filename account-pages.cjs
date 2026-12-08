@@ -326,12 +326,16 @@ function securityPage(wallet, { error, secret, codes } = {}) {
 }
 
 function verifyPage(invalid) {
-  return `<main class="td-profile-page"><section class="td-profile-card td-factor-page"><h1>Verify your sign-in</h1>
-    <p>Enter a fresh code from your authenticator app or one of your recovery codes.</p>
+  return `<main class="td-profile-page td-factor-layout"><section class="td-profile-card td-factor-page" aria-labelledby="td-factor-title">
+    <svg class="td-factor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 5 6v5c0 5 3 8 7 10 4-2 7-5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+    <h1 id="td-factor-title">Verify your sign-in</h1>
+    <p id="td-factor-help">Enter the six-digit code from your authenticator app or use a recovery code.</p>
     ${invalid ? '<p class="td-auth-notice" role="alert">That code could not be verified. Try another code.</p>' : ''}
     <form class="td-profile-form" method="post" action="/auth/factor">
-      ${otpField('Verification code', true)}<button class="td-account-button">Verify and sign in</button>
-    </form><a href="/en/account">Back to sign-in</a></section></main>`;
+      <label>Verification code<input name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"
+        maxlength="18" aria-describedby="td-factor-help" required></label>
+      <button type="submit" class="td-account-button">Continue</button>
+    </form><a class="td-factor-back" href="/en/account?auth=signin">Back to sign-in</a></section></main>`;
 }
 
 function profilePage(account, wallet, affiliate, local, route, status, recentBattles = [], query = new URLSearchParams(), securityOptions) {

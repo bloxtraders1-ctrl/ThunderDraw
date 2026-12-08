@@ -44,6 +44,28 @@
       else tab.removeAttribute('aria-current');
     }
     if (name === 'withdraw') void readWallet();
+    if (name === 'history') {
+      const history = panel.querySelector('[data-cash-history]');
+      if (history) void loadPaymentHistory(history);
+    }
+  }
+
+  async function loadPaymentHistory(history) {
+    try {
+      const response = await fetch('/en/wallet?tab=history', { cache: 'no-store' });
+      if (!response.ok) return;
+      const documentBody = new DOMParser().parseFromString(await response.text(), 'text/html');
+      const contents = documentBody.querySelector('main [data-wallet-view="history"] > div');
+      if (contents) history.replaceChildren(...contents.childNodes);
+    } catch {}
+  }
+
+  function openWallet(tab) {
+    const dialog = document.getElementById('td-deposit');
+    if (!dialog?.showModal) return false;
+    viewWallet(dialog, tab);
+    if (!dialog.open) dialog.showModal();
+    return true;
   }
 
   function markDepositOffer(form) {
@@ -70,13 +92,10 @@
   document.addEventListener('click', event => {
     const plain = !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
     const opener = event.target.closest('[data-open-deposit]');
-    if (opener && plain) {
-      const dialog = document.getElementById('td-deposit');
-      if (dialog?.showModal) {
-        event.preventDefault();
-        viewWallet(dialog, opener.dataset.openDeposit || 'deposit');
-        if (!dialog.open) dialog.showModal();
-      }
+    if (opener && plain && openWallet(opener.dataset.openDeposit || 'deposit')) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
     }
     const tab = event.target.closest('[data-wallet-tab]');
     if (tab && plain) {
@@ -86,7 +105,22 @@
     if (event.target.matches('.td-deposit-dialog')) event.target.close();
     const close = event.target.closest('[data-close-deposit]');
     if (close) close.closest('dialog').close();
-  });
+  }, true);
+
+  const walletRoute = document.querySelector('[data-cash-wallet-route]');
+  if (walletRoute) {
+    const tab = walletRoute.querySelector('[data-wallet-tab][aria-current]')?.dataset.walletTab || 'deposit';
+    const dialog = document.getElementById('td-deposit');
+    const message = walletRoute.querySelector('[data-wallet-view]:not([hidden]) [data-manual-wallet-status]');
+    if (message?.textContent && dialog) {
+      const status = dialog.querySelector('[data-wallet-view="' + tab + '"] [data-manual-wallet-status]');
+      if (status) {
+        status.textContent = message.textContent;
+        status.toggleAttribute('data-error', message.hasAttribute('data-error'));
+      }
+    }
+    openWallet(tab);
+  }
 
   document.addEventListener('change', event => {
     const input = event.target;
@@ -154,7 +188,9 @@
           form.elements.amount.value = '';
           if (form.hasAttribute('data-bonus-tiers')) markDepositOffer(form);
         } else {
-          form.hidden = true;
+          form.reset();
+          form.elements.id.value = crypto.randomUUID();
+          form.elements.amount.max = (result.available / 100).toFixed(2);
           window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: result.available }));
           for (const field of document.querySelectorAll('[data-wallet-reserved]')) field.textContent = format.format(result.reserved / 100);
         }
@@ -162,7 +198,7 @@
         status.setAttribute('data-error', '');
         status.textContent = error.message || 'Could not submit the request.';
       } finally {
-        button.disabled = false;
+        button.disabled = !deposit && Number(form.elements.amount.max) < Number(form.elements.amount.min);
       }
       return;
     }
@@ -229,12 +265,16 @@
         const required = wallet.bonusRemaining || 0;
         for (const field of document.querySelectorAll('[data-wallet-reserved]')) field.textContent = format.format(wallet.reservedCents / 100);
         for (const progress of document.querySelectorAll('[data-wallet-bonus-progress]')) {
-          progress.hidden = !required;
-          progress.textContent = required ? '$' + format.format(required / 100) + ' in qualifying wagers left before withdrawal.' : '';
+          progress.textContent = required ? '$' + format.format(required / 100) + ' in qualifying wagers left before withdrawal.' : 'Wagering complete';
+        }
+        for (const bar of document.querySelectorAll('[data-cash-wager-progress]')) bar.value = wallet.bonusProgress ?? 100;
+        for (const rate of document.querySelectorAll('[data-cash-wager-rate]')) {
+          rate.textContent = (wallet.bonusProgress ?? 100) + '%';
         }
         for (const form of document.querySelectorAll('[data-manual-wallet-form="withdraw"]')) {
-          form.elements.balance.value = wallet.cashBalanceCents;
-          form.hidden = Boolean(required || wallet.cashBalanceCents < Number(form.dataset.minimumWithdrawal));
+          form.elements.amount.max = (wallet.cashBalanceCents / 100).toFixed(2);
+          form.querySelector('button[type="submit"]').disabled = Boolean(required ||
+            wallet.cashBalanceCents < Number(form.dataset.minimumWithdrawal));
         }
       }
       markAffiliateBalance(wallet.affiliateWithdrawableCents);

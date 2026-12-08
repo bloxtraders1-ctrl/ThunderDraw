@@ -20,14 +20,14 @@ const methods = addresses => Object.entries(addresses).flatMap(([asset, networks
   Object.entries(networks).map(([network, address]) => ({ asset, network, address })));
 
 function walletPanel(dialog, balance, history, addresses, securityWallet, status, error, tab,
-  { reserve = false, bonusAvailable = false, bonusRemaining = 0 } = {}) {
+  { reserve = false, offerVisible = false, bonusAvailable = false, bonusRemaining = 0, bonusProgress = 100 } = {}) {
   const heading = dialog ? 'h2' : 'h1';
   const active = ['withdraw', 'history'].includes(tab) ? tab : 'deposit';
   const formId = dialog ? 'td-dialog-crypto' : 'td-page-crypto';
   const choices = methods(addresses);
   const first = choices[0];
   const assets = Object.keys(addresses);
-  const tiers = bonusAvailable ? offerTiers(isVip(securityWallet)) : [];
+  const tiers = offerVisible ? offerTiers(isVip(securityWallet)) : [];
   const payoutOptions = choices.map(({ asset, network }) =>
     `<option value="${text(asset + ':' + network)}">${text(asset)} · ${text(network)}</option>`).join('');
   const message = error || (Object.hasOwn(notices, status) ? notices[status] : '');
@@ -40,23 +40,22 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
     <header class="td-deposit-heading"><${heading}>${walletGlyph}Wallet</${heading}>
       ${dialog ? '<button type="button" class="td-deposit-close" data-close-deposit aria-label="Close wallet">×</button>' : ''}</header>
     <nav class="td-deposit-tabs" aria-label="Wallet actions">
-      ${tabs.map(([id, label]) => `<a href="/en/wallet?tab=${id}"${dialog && id === 'history' ? '' :
-        ` data-wallet-tab="${id}"${active === id ? ' aria-current="true"' : ''}`}>${label}</a>`).join('')}
+      ${tabs.map(([id, label]) => `<a href="/en/wallet?tab=${id}" data-wallet-tab="${id}"${active === id ? ' aria-current="true"' : ''}>${label}</a>`).join('')}
     </nav>
     ${!balance ? '<div class="td-deposit-form"><p role="status">Cash wallet is currently unavailable.</p></div>' : `
     <div class="td-deposit-layout" data-wallet-view="deposit"${active === 'deposit' ? '' : ' hidden'}>
       <aside class="td-deposit-rail">
-        <fieldset class="td-crypto-choices${bonusAvailable ? '' : ' td-manual-crypto-choice'}">
+        <fieldset class="td-crypto-choices${offerVisible ? '' : ' td-manual-crypto-choice'}">
           <legend>Deposit options</legend>
           <label class="td-deposit-selected">
             ${bonusAvailable ? `<input form="${formId}" type="radio" name="depositType" value="standard" data-deposit-choice checked>` : ''}
             <span><strong>Crypto</strong><small>Standard deposit · ${money(minDeposit)} minimum</small></span>
             <span class="td-asset-icons">${assets.map(asset => assetIcon(asset)).join('')}</span>
           </label>
-          ${bonusAvailable ? `<label class="td-deposit-selected td-deposit-promo">
-            <input form="${formId}" type="radio" name="depositType" value="bonus" data-deposit-choice>
+          ${offerVisible ? `<label class="td-deposit-selected td-deposit-promo">
+            <input form="${formId}" type="radio" name="depositType" value="bonus" data-deposit-choice${bonusAvailable ? '' : ' disabled'}>
             <span><strong>Deposit with bonus</strong><b>${tiers.length > 1 ? 'Up to ' : ''}${tiers.at(-1).rate}% bonus</b>
-              <small>${money(minimumBonusDeposit)} minimum</small></span></label>` : ''}
+              <small>${bonusAvailable ? money(minimumBonusDeposit) + ' minimum' : 'Available to player accounts'}</small></span></label>` : ''}
         </fieldset>
       </aside>
       ${first ? `<form id="${formId}" class="td-deposit-form" method="post" action="/auth/deposit" data-manual-wallet-form="deposit"
@@ -87,7 +86,7 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
         <label>Deposit amount (USD)<span class="td-deposit-amount">
           <input name="amount" type="number" required min="${(minDeposit / 100).toFixed(2)}" step="0.01" inputmode="decimal" placeholder="Enter the USD amount">
           <span>USD</span></span></label>
-        <p class="td-deposit-preview">After submitting, track the request in <a href="/en/wallet?tab=history">Payment history</a>.</p>
+        <p class="td-deposit-preview">After submitting, track the request in <a href="/en/wallet?tab=history" data-open-deposit="history">Payment history</a>.</p>
         <button class="td-deposit-submit" type="submit">Submit for review</button>
         <p class="td-deposit-status" data-manual-wallet-status role="status"${error && active === 'deposit' ? ' data-error' : ''}>${active === 'deposit' ? text(message) : ''}</p>
       </form>` : '<p class="td-deposit-status" role="status">No receiving addresses are currently available.</p>'}
@@ -96,37 +95,45 @@ function walletPanel(dialog, balance, history, addresses, securityWallet, status
       <aside class="td-deposit-rail td-wallet-withdraw-summary">
         <dl><div><dt>Available</dt><dd>$<span data-wallet-balance>${credits(balance.available)}</span></dd></div>
           <div><dt>Pending withdrawals</dt><dd>$<span data-wallet-reserved>${credits(balance.reserved)}</span></dd></div></dl>
-        <p data-wallet-bonus-progress${bonusRemaining ? '' : ' hidden'}>${bonusRemaining ?
-          money(bonusRemaining) + ' in qualifying wagers left before withdrawal.' : ''}</p>
+        <div class="td-wallet-progress">
+          <div class="td-wallet-progress-label"><h3>Wagering progress</h3><span data-cash-wager-rate>${bonusProgress}%</span></div>
+          <progress data-cash-wager-progress aria-label="Bonus wagering progress" max="100" value="${bonusProgress}"></progress>
+          <p data-wallet-bonus-progress>${bonusRemaining ? money(bonusRemaining) + ' in qualifying wagers left before withdrawal.' : 'Wagering complete'}</p>
+        </div>
       </aside>
       <div class="td-deposit-form">
         <p>Minimum withdrawal ${money(minWithdrawal)}.</p>
-        ${reserve ? '<p>This balance is reserved for game payouts.</p>' : payoutOptions ?
+        ${payoutOptions ?
           `<form class="td-wallet-withdraw-form" method="post" action="/auth/withdraw-cash" data-manual-wallet-form="withdraw"
-              data-minimum-withdrawal="${minWithdrawal}"${balance.available < minWithdrawal || bonusRemaining ? ' hidden' : ''}>
-            <p>Withdraw your available balance of $<span data-wallet-balance>${credits(balance.available)}</span>.</p>
-            ${hidden('id', randomUUID())}${hidden('balance', balance.available)}
+              data-minimum-withdrawal="${minWithdrawal}">
+            ${hidden('id', randomUUID())}
+            <label>Amount (USD)<input name="amount" type="number" required min="${(minWithdrawal / 100).toFixed(2)}"
+              max="${(balance.available / 100).toFixed(2)}" step="0.01" inputmode="decimal"></label>
             <label>Asset and network<select name="method" required><option value="">Select a network</option>${payoutOptions}</select></label>
             <label>Wallet address<input name="address" maxlength="90" required autocomplete="off" spellcheck="false"></label>
             ${withdrawalFields(securityWallet)}
-            <button class="td-deposit-submit" type="submit">Request withdrawal</button>
+            <button class="td-deposit-submit" type="submit"${balance.available < minWithdrawal || bonusRemaining ? ' disabled' : ''}>Request withdrawal</button>
+            <details class="td-withdraw-help"><summary>How withdrawals work</summary>
+              <p>Choose an amount and match the network to your destination wallet. The cashier reviews your request.</p>
+              ${reserve ? '<p>Funds reserved for active games are excluded from your available balance.</p>' : ''}
+            </details>
           </form>` : ''}
         <p class="td-deposit-status" data-manual-wallet-status role="status"${error && active === 'withdraw' ? ' data-error' : ''}>${active === 'withdraw' ? text(message) : ''}</p>
       </div>
     </section>
-    ${dialog ? '' : `<section class="td-deposit-form" data-wallet-view="history"${active === 'history' ? '' : ' hidden'}>
-      <h2>Payment history</h2>${rows ? `<ul>${rows}</ul>` : '<p>No cash activity yet.</p>'}
-    </section>`}`}
+    <section class="td-deposit-form" data-wallet-view="history"${active === 'history' ? '' : ' hidden'}>
+      <h2>Payment history</h2><div${dialog ? ' data-cash-history' : ''}>${rows ? `<ul>${rows}</ul>` : '<p>No cash activity yet.</p>'}</div>
+    </section>`}
   </div>`;
 }
 
 function cashWalletPage(balance, history, addresses, securityWallet, status, error, tab, reserve) {
-  return `<main class="td-wallet-page">${walletPanel(false, balance, history, addresses, securityWallet, status, error, tab, reserve)}</main>`;
+  return `<main class="td-wallet-page" data-cash-wallet-route>${walletPanel(false, balance, history, addresses, securityWallet, status, error, tab, reserve)}</main>`;
 }
 
 function cashWalletHeader(balance, addresses, securityWallet, reserve) {
-  return `<a class="td-wallet-entry" href="/en/wallet" data-open-deposit aria-label="Open wallet">
-    ${balance ? `$<span data-wallet-balance>${credits(balance.available)}</span>` : 'Wallet'}</a>
+  return `<button type="button" class="td-wallet-entry" data-open-deposit aria-label="Open wallet" aria-haspopup="dialog" aria-controls="td-deposit">
+    ${balance ? `$<span data-wallet-balance>${credits(balance.available)}</span>` : 'Wallet'}</button>
     <dialog id="td-deposit" class="td-deposit-dialog" aria-label="Wallet">${walletPanel(true, balance, [], addresses,
       securityWallet, '', '', 'deposit', reserve)}</dialog>`;
 }

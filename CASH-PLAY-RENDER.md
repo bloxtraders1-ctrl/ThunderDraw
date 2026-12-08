@@ -21,3 +21,9 @@ The original standard and VIP deposit offer tiers appear in the Wallet. The cash
 ## Tests
 
 Run `npm test`. The hosted test exercises all cash games, demo isolation, deposit bonus approval, withdrawal requirements, and cash conservation with disposable accounts. It sends no funds.
+
+## Wallet popup and cashier testing
+
+Open the Wallet using the balance button in the header. The Withdraw tab accepts a specific USD amount, shows wagering progress, and reserves only that withdrawal amount. The current limits are $5 for a standard deposit and $15 for a withdrawal.
+
+The configured reserve account can review its own requests when it is also signed in as an administrator with MFA. Other accounts still require a different cashier. Reserve funds already set aside for active games cannot be withdrawn. The tests use disposable balances and synthetic transaction IDs.

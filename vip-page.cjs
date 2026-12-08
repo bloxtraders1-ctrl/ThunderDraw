@@ -240,9 +240,9 @@ function supportingContent(account, member, approved, tiers) {
     ${weightExamples()}`;
 }
 
-function vipPage(account, wallet, { claimed, error = '', dailyPacks = [] } = {}) {
+function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], depositApproved } = {}) {
   const member = isVip(wallet);
-  const approved = eligible(wallet);
+  const approved = depositApproved ?? eligible(wallet);
   const { lossback } = settings(wallet);
   const now = Date.now();
   const { wagered, credited, startsAt, endsAt } = monthlyMilestones(wallet, now);

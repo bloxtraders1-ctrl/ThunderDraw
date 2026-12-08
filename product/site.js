@@ -33,3 +33,16 @@ if (originals) {
     if (focusInside) originals.querySelector('summary').focus();
   });
 }
+
+if (/^\/en\/?$/.test(location.pathname)) {
+  function removeHomeSignup() {
+    for (const action of document.querySelectorAll('button, a, [role="button"]')) {
+      if (/^Create a free account$/i.test(action.textContent.trim())) {
+        action.dataset.tdHomeSignup = '';
+        action.hidden = true;
+      }
+    }
+  }
+  removeHomeSignup();
+  new MutationObserver(removeHomeSignup).observe(document.body, { childList: true, subtree: true, characterData: true });
+}

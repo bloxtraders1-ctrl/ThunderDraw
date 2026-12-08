@@ -9,6 +9,7 @@ const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { newSecret, recoveryCodes } = require('./profile-security.cjs');
 const { termsVersion } = require('./terms-version.cjs');
 
@@ -30,6 +31,33 @@ let child;
 let port;
 let origin;
 let cookie;
+
+function verifyWalletPopup() {
+  const handlers = new Map();
+  const views = ['deposit', 'withdraw', 'history'].map(walletView => ({ dataset: { walletView } }));
+  const dialog = {
+    open: false,
+    querySelectorAll: selector => selector === '[data-wallet-view]' ? views : [],
+    querySelector: () => null,
+    showModal() { this.open = true; },
+  };
+  const document = {
+    getElementById: () => dialog,
+    querySelector: () => null,
+    addEventListener: (name, handler, capture) => handlers.set(name, { handler, capture }),
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'product/wallet.js'), 'utf8'),
+    { document, window: { addEventListener() {} } });
+  const opener = { dataset: { openDeposit: 'history' } };
+  const { handler, capture } = handlers.get('click');
+  assert.equal(capture, true);
+  let cancelled = false;
+  handler({ target: { closest: selector => selector === '[data-open-deposit]' ? opener : null },
+    preventDefault() { cancelled = true; }, stopImmediatePropagation() {} });
+  assert.equal(dialog.open, true);
+  assert.equal(cancelled, true);
+  assert.deepEqual(views.map(view => view.hidden), [true, true, false]);
+}
 
 async function start(serviceOrigin) {
   origin = serviceOrigin;
@@ -160,6 +188,7 @@ async function verifyGoogleCallback() {
 }
 
 async function run() {
+  verifyWalletPopup();
   await verifyGoogleCallback();
   const unsafe = spawnSync(process.execPath, ['replay.cjs'], {
     env: { ...env, THUNDERDRAW_PUBLIC_ORIGIN: 'http://invalid.example' }, encoding: 'utf8', timeout: 5000,
@@ -322,6 +351,9 @@ async function run() {
   const challenge = await send('/auth/signin', { body: credentials });
   assert.equal(challenge.json().location, '/en/account/verify');
   cookie = challenge.headers['set-cookie'].find(value => value.startsWith('__Host-td_factor=')).split(';')[0];
+  const verify = await send('/en/account/verify');
+  assert.match(verify.text, /class="td-profile-page td-factor-layout"/);
+  assert.match(verify.text, />Continue<\/button>/);
   const completion = await send('/auth/factor', { body: { code: recoveryCode } });
   assert.equal(completion.headers.location, '/en/account');
   cookie = completion.headers['set-cookie'].find(value => value.startsWith('__Host-td_session=')).split(';')[0];
@@ -406,6 +438,9 @@ async function run() {
   assert.match(historyPage.text, /sent · /);
   const restoredWallet = await cashWallet();
   assert.match(restoredWallet.text, /<dialog id="td-deposit"/);
+  assert.match(restoredWallet.text, /<button type="button" class="td-wallet-entry" data-open-deposit/);
+  assert.match(restoredWallet.text, /data-cash-history/);
+  assert.match(restoredWallet.text, /action-buttons\.css/);
   assert.doesNotMatch(restoredWallet.text, /class="td-staging-notice"/);
 
   const reserveEmail = 'reserve@example.invalid';
@@ -582,6 +617,14 @@ async function run() {
   assert.match(blockedBonusWithdraw.json().message, /\$20\.00 in qualifying wagers/);
   const cleared = await postCash('limbo', { action: 'roll', id: randomUUID(), stake: 5000, target: 200 }, true);
   assert.equal((await send('/en/wallet?tab=withdraw', { headers: cashHeaders })).text.includes('in qualifying wagers left before withdrawal.'), false);
+  const partialId = randomUUID();
+  const partial = await checked(withdrawalRoute, { headers: cashHeaders,
+    body: { method: withdrawal.method, address: withdrawal.address, amount: '15.00', id: partialId } });
+  assert.equal(partial.available, cleared.cashBalanceCents - 1500);
+  assert.equal(partial.reserved, 1500);
+  await checked('/Noope-admin/action', { headers: { cookie: reserveCashier },
+    body: { operation: 'cash-reject', record: partialId } });
+  assert.equal(await cashBalance(), cleared.cashBalanceCents);
   await stop();
   const played = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
   try {

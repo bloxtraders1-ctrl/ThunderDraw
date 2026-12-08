@@ -226,9 +226,13 @@ function cashWalletFields(accountId) {
 
 function cashWalletOptions(account) {
   const reserve = cashPlayRequested && account.id === cashTreasuryId;
-  return { reserve, bonusAvailable: !reserve && cashPlayReady(),
-    bonusRemaining: cashLedger?.bonusRemaining(account.id) ?? 0 };
+  const offerVisible = cashPlayReady();
+  return { reserve, offerVisible, bonusAvailable: !reserve && offerVisible,
+    bonusRemaining: cashLedger?.bonusRemaining(account.id) ?? 0, bonusProgress: cashLedger?.bonusProgress(account.id) ?? 100 };
 }
+
+const hasVipDeposit = (wallet, id) => vip.eligible(wallet) ||
+  Boolean(cashLedger?.hasApprovedDeposit(id, vip.qualifyingDeposit));
 
 function cashAction(account, wallet, game, id, settings) {
   const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
@@ -612,7 +616,7 @@ function payCreatorPrize(id, campaign, cents, now, actor) {
 }
 
 function changeRoleControls(wallet, fields, actor, target, now) {
-  if (fields.get('accountRole') === 'vip-user' && accountRole(wallet) !== 'vip-user' && !vip.eligible(wallet)) {
+  if (fields.get('accountRole') === 'vip-user' && accountRole(wallet) !== 'vip-user' && !hasVipDeposit(wallet, target.id)) {
     return { status: 409, error: 'VIP requires one approved deposit of at least $1,500.' };
   }
   const previousRole = accountRole(wallet);
@@ -922,6 +926,7 @@ const localAssets = {
   '/_local/payment-copy.js':['product/payment-copy.js','application/javascript'],
   '/_local/wallet.js':['product/wallet.js','application/javascript'],
   '/_local/wallet.css':['product/wallet.css','text/css'],
+  '/_local/action-buttons.css':['product/action-buttons.css','text/css'],
   '/_local/account.js':['product/account.js','application/javascript'],
   '/_local/account.css':['product/account.css','text/css'],
   '/_local/site.css':['product/site.css','text/css'],
@@ -1105,7 +1110,7 @@ function siteFooter(home = false) {
     <nav aria-label="Footer games"><h2>Games</h2><a href="/en/mystery-boxes">Mystery Boxes</a><a href="/en/case-battles">Case Battles</a></nav>
     <nav aria-label="Footer Originals"><h2>Originals</h2>${originalsLinks.map(([href, label]) => `<a href="${href}">${label}</a>`).join('')}</nav>
     <nav aria-label="Footer extras"><h2>Extras</h2><a href="/en/account">Profile</a><a href="/en/affiliate">Affiliate</a>
-      <a href="/en/wallet">Wallet</a><a href="/en/raffles">Rewards</a><a href="/en/race">Races</a></nav>
+      <a href="/en/wallet" data-open-deposit>Wallet</a><a href="/en/raffles">Rewards</a><a href="/en/race">Races</a></nav>
     <nav aria-label="Footer policies"><h2>Policies</h2><a href="/en/policies/rules">Platform rules</a>
       <a href="/en/policies/faq">FAQ</a><a href="/en/policies/privacy-policy">Privacy policy</a>
       <a href="/en/policies/tac">Terms &amp; Conditions</a></nav>
@@ -1247,6 +1252,7 @@ const server = http.createServer(async (req,res) => {
       }
       html = html.replace(/<head\b[^>]*>/i, tag => tag +
         '<link rel="stylesheet" href="/_local/info-dialog.css"><script defer src="/_local/info-dialog.js"></script>');
+      html = html.replace('</head>', '<link rel="stylesheet" href="/_local/action-buttons.css"></head>');
       if (account && route?.startsWith('/_local/')) html = html.replace('<html ', '<html data-td-account ');
       data=html;
     }
@@ -1335,7 +1341,8 @@ const server = http.createServer(async (req,res) => {
         let result;
         try {
           result = cashLedger.decideManual({ id: fields.get('record'), actor: requester.id,
-            operation: operation.slice(5), reference: fields.get('reference'), treasury: !cashPlayProblem() ? cashTreasuryId : undefined });
+            operation: operation.slice(5), reference: fields.get('reference'), treasury: !cashPlayProblem() ? cashTreasuryId : undefined,
+            operator: cashTreasuryId });
         } catch (error) {
           if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
           return req.headers.accept === 'application/json'
@@ -1724,8 +1731,10 @@ const server = http.createServer(async (req,res) => {
     }
     if (route === '/vip' && req.method === 'GET') return redirectTo(res, '/en/vip');
     if (route === '/en/vip' && req.method === 'GET') {
+      const wallet = account ? readLocalWallet(walletPath) : {};
       return send(200, 'text/html; charset=utf-8', documentPage('VIP Club',
-        vipPage(account, account ? readLocalWallet(walletPath) : {}, { claimed: url.searchParams.get('claimed'), dailyPacks: rewardPacks }), 'data-td-vip-page',
+        vipPage(account, wallet, { claimed: url.searchParams.get('claimed'), dailyPacks: rewardPacks,
+          depositApproved: account && hasVipDeposit(wallet, account.id) }), 'data-td-vip-page',
         '<link rel="stylesheet" href="/_local/vip.css"><script defer src="/_local/vip.js"></script>'));
     }
     if (route === '/auth/vip-lossback' && req.method === 'POST') {
@@ -1928,9 +1937,6 @@ const server = http.createServer(async (req,res) => {
       const hold = accountHold(wallet);
       if (hold) return reject(hold.status, hold.error);
       if (!cashLedger) return reject(403, 'Cash wallet is currently unavailable.');
-      if (!deposit && walletOptions.reserve) {
-        return reject(403, 'This balance is reserved for game payouts.');
-      }
       let fields;
       let result;
       let bonus;
@@ -1945,7 +1951,8 @@ const server = http.createServer(async (req,res) => {
             security.withdrawalCheck(current, fields.get('transactionPassword'), fields.get('otp')) || {});
           if (verification.error) return reject(verification.status || 409, verification.error);
         }
-        const cents = deposit ? parseDollars(fields.get('amount')) : Number(fields.get('balance'));
+        const legacyFullWithdrawal = !deposit && !fields.has('amount');
+        const cents = legacyFullWithdrawal ? Number(fields.get('balance')) : parseDollars(fields.get('amount'));
         const depositType = deposit ? fields.get('depositType') ?? 'standard' : 'standard';
         if (!['standard', 'bonus'].includes(depositType)) return reject(400, 'Choose a deposit option.');
         if (depositType === 'bonus') {
@@ -1957,7 +1964,7 @@ const server = http.createServer(async (req,res) => {
           id: fields.get('id'), account: account.id, kind: deposit ? 'deposit' : 'withdrawal', asset, network,
           cents, bonus,
           address: deposit ? receiving : (fields.get('address') || '').trim(), reference: fields.get('reference'),
-          requireFullBalance: !deposit,
+          requireFullBalance: legacyFullWithdrawal,
         });
       } catch (error) {
         if (error instanceof cashLedgerModule.CashLedgerError) return reject(409, error.message);
@@ -2274,7 +2281,7 @@ const server = http.createServer(async (req,res) => {
         const funds = cashLedger.balance(account.id);
         const bonusRemaining = cashLedger.bonusRemaining(account.id);
         return json({ balanceCents: funds.available, cashBalanceCents: funds.available, reservedCents: funds.reserved,
-          ...(bonusRemaining && { bonusRemaining }) });
+          ...(bonusRemaining && { bonusRemaining, bonusProgress: cashLedger.bonusProgress(account.id) }) });
       }
       const wallet = readLocalWallet(walletPath);
       return json({ ...playWallet(wallet), affiliateWithdrawableCents: affiliateWithdrawalBalance(wallet),

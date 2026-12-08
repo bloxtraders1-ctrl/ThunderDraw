@@ -136,6 +136,8 @@ async function ledger() {
     const results = await Promise.all([book.confirm(order.id, ethReference), book.confirm(order.id, ethReference)]);
     assert.equal(results[0].chain_key, results[1].chain_key);
     assert.equal(book.balance(account).available, 3000);
+    assert.equal(book.hasApprovedDeposit(account, 3000), true);
+    assert.equal(book.hasApprovedDeposit(account, 3100), false);
     assert.equal(book.balance(other).available, 0);
 
     const payout = { ...ethQuote, id: randomUUID(), account, cents: 1800, kind: 'withdrawal' };
@@ -211,6 +213,12 @@ async function ledger() {
     assert.throws(() => book.decideManual({ id: bonusId, actor: other, operation: 'approve', treasury: operator }), /cannot cover/);
     assert.equal(book.balance(account).available, 1694, 'failed bonus approval must not post the deposit');
     assert.equal(book.manualHistory(account)[0].status, 'pending');
+    const testDeposit = randomUUID();
+    book.submitManual({ id: testDeposit, account: other, kind: 'deposit', asset: 'USDC', network: 'Ethereum (ERC20)',
+      address: ethDestination, reference: '0x' + '5'.repeat(64), cents: 500 });
+    assert.throws(() => book.decideManual({ id: testDeposit, actor: other, operation: 'approve' }), /Another cashier/);
+    assert.equal(book.decideManual({ id: testDeposit, actor: other, operation: 'approve', operator: other }).status, 'approved');
+    assert.equal(book.balance(other).available, 4306);
   } finally {
     book.close();
     fs.rmSync(directory, { recursive: true, force: true });

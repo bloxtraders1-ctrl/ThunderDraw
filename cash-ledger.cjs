@@ -81,6 +81,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       account TEXT PRIMARY KEY,
       remaining INTEGER NOT NULL CHECK(remaining BETWEEN 0 AND 9007199254740991)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_bonus_wager_cycles (
+      account TEXT PRIMARY KEY,
+      total INTEGER NOT NULL CHECK(total BETWEEN 0 AND 9007199254740991)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_manual_journal (
       sequence INTEGER PRIMARY KEY,
       order_id TEXT NOT NULL REFERENCES cash_manual(id),
@@ -169,6 +173,20 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   const writeTurnover = db.prepare(`INSERT INTO cash_bonus_turnover VALUES (?, ?)
     ON CONFLICT(account) DO UPDATE SET remaining=excluded.remaining`);
   const bonusRemaining = account => getTurnover.get(account)?.remaining ?? 0;
+  const getBonusCycle = db.prepare('SELECT total FROM cash_bonus_wager_cycles WHERE account = ?');
+  const writeBonusCycle = db.prepare(`INSERT INTO cash_bonus_wager_cycles VALUES (?, ?)
+    ON CONFLICT(account) DO UPDATE SET total=excluded.total`);
+  const approvedDeposit = db.prepare(`SELECT 1 FROM cash_manual
+    WHERE account = ? AND kind = 'deposit' AND status = 'approved' AND cents >= ?
+    UNION ALL SELECT 1 FROM cash_orders
+    WHERE account = ? AND kind = 'deposit' AND status = 'confirmed' AND cents >= ?
+    LIMIT 1`);
+  function bonusProgress(account) {
+    const left = bonusRemaining(account);
+    if (!left) return 100;
+    const total = Math.max(getBonusCycle.get(account)?.total ?? 0, left);
+    return Number(BigInt(total - left) * 100n / BigInt(total));
+  }
   const listManual = db.prepare(`SELECT r.*, b.cents AS bonus_cents, b.required AS bonus_required
     FROM cash_manual r LEFT JOIN cash_deposit_bonuses b ON b.id=r.id
     WHERE r.account = ? ORDER BY r.created_at DESC, r.id DESC LIMIT 50`);
@@ -332,7 +350,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     });
   }
 
-  function decideManual({ id, actor, operation, reference, treasury }) {
+  function decideManual({ id, actor, operation, reference, treasury, operator }) {
     ensure(typeof actor === 'string' && accountPattern.test(actor), 'Invalid cashier account.');
     return atomic(() => {
       const row = getManual.get(id);
@@ -344,7 +362,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       ensure(status !== 'sent' || tx, 'Enter the payout transaction ID.');
       if (row.status === status && (!tx || row.chain_key === tx.key)) return row;
       ensure(row.status === 'pending', 'This cash request has already been decided.');
-      ensure(row.account !== actor, 'Another cashier must review your own cash request.');
+      ensure(row.account !== actor || actor === operator, 'Another cashier must review your own cash request.');
       if (status === 'approved') {
         ensure(!getSettledReference.get(row.chain_key) && !selectChainKey.get(row.chain_key), 'This transaction has already been credited.');
         post(row, 'deposit', row.cents, 0, manualJournal);
@@ -353,12 +371,15 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
           ensure(treasury && treasury !== row.account, 'Configure the payout reserve before approving a bonus.');
           const funds = balance(row.account);
           const reserve = balance(treasury);
-          const remaining = bonusRemaining(row.account) + bonus.required;
+          const prior = bonusRemaining(row.account);
+          const remaining = prior + bonus.required;
+          const total = (prior ? Math.max(prior, getBonusCycle.get(row.account)?.total ?? 0) : 0) + bonus.required;
           ensure(reserve.available >= bonus.cents, 'The reserve cannot cover this deposit bonus.');
-          ensure(Number.isSafeInteger(funds.available + bonus.cents) && Number.isSafeInteger(remaining), 'The bonus exceeds the wallet limit.');
+          ensure(Number.isSafeInteger(funds.available + bonus.cents) && Number.isSafeInteger(total), 'The bonus exceeds the wallet limit.');
           writeBalance.run(treasury, reserve.available - bonus.cents, reserve.reserved);
           writeBalance.run(row.account, funds.available + bonus.cents, funds.reserved);
           writeTurnover.run(row.account, remaining);
+          writeBonusCycle.run(row.account, total);
           markBonus.run(treasury, id);
         }
       } else if (status === 'sent') {
@@ -468,7 +489,8 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   return { issue, confirm, cancel, balance, order: id => selectOrder.get(id),
     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
-    pendingManual: () => manualQueue.all(), playInstant, bonusRemaining,
+    pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress,
+    hasApprovedDeposit: (account, cents) => Boolean(approvedDeposit.get(account, cents, account, cents)),
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,
     })), close: () => db.close() };
