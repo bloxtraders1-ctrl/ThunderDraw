@@ -44,7 +44,8 @@
   const sessionKey = 'td-demo-' + game;
 
   let demoSession;
-  let mode = signedIn ? 'balance' : 'demo';
+  const demoOnly = Boolean(document.documentElement?.hasAttribute?.('data-td-demo-only'));
+  let mode = signedIn && !demoOnly ? 'balance' : 'demo';
   let state;
   let busy = false;
   let pending;
@@ -211,7 +212,7 @@
     setting.disabled = stake.disabled;
     for (const factor of factors) factor.disabled = stake.disabled;
     toggle.setAttribute('aria-checked', String(mode === 'demo'));
-    toggle.disabled = !signedIn || locked;
+    toggle.disabled = demoOnly || !signedIn || locked;
     start.hidden = Boolean(active || pending);
     start.disabled = locked || !state || !stake.value || !stake.validity.valid || amount > state.balanceCents || (isKeno && !picks.size);
     start.textContent = round?.status === 'finished' && !isKeno ? (isMines ? 'New round' : 'New climb') : defaultStart;
@@ -512,6 +513,7 @@
   });
   toggle.addEventListener('click', () => {
     if (!signedIn || busy || pending) return;
+    if (demoOnly) return;
     mode = mode === 'demo' ? 'balance' : 'demo';
     if (mode === 'demo') session(true);
     state = undefined;

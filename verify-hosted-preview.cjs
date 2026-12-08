@@ -211,27 +211,25 @@ async function run() {
   assert.equal(recipientSignup.status, 200, recipientSignup.text);
   const recipientCookie = recipientSignup.headers['set-cookie'][0].split(';')[0];
   const wallet = await send('/en/wallet');
-  const tipId = wallet.text.match(/name="id" value="([a-f0-9-]{36})"/)?.[1];
   assert.equal(wallet.status, 200, wallet.headers.location);
-  assert.ok(tipId, wallet.text.match(/.{0,80}Send a tip.{0,240}/g)?.join("\n") || "Tip form missing");
-  const tip = { username: 'Tip Receiver', amount: '12.50', id: tipId };
-  assert.equal((await send('/auth/tip', { body: tip, headers: { origin: 'https://outside.invalid' } })).status, 403);
-  assert.equal((await send('/auth/tip', { body: tip })).headers.location, '/en/wallet?tab=tip&status=sent');
-  assert.equal((await send('/auth/tip', { body: tip })).status, 303);
-  assert.equal((await send('/api/account/wallet')).json().balanceCents, 98750);
-  assert.equal((await send('/api/account/wallet', { headers: { cookie: recipientCookie } })).json().balanceCents, 101250);
-  assert.match((await send('/en/wallet?tab=tip&status=sent')).text, /Your tip was sent/);
+  assert.match(wallet.text, /Cash wallet is currently unavailable/);
+  assert.doesNotMatch(wallet.text, /Virtual balance|Send a tip|1,000\.00/);
+  assert.equal((await send('/auth/tip', { body: { username: 'Tip Receiver', amount: '12.50', id: randomUUID() } })).status, 403);
+  assert.equal((await send('/api/account/wallet')).status, 503);
   const accountsPath = path.join(dataDirectory, '.td-accounts');
   const profiles = JSON.parse(fs.readFileSync(path.join(accountsPath, 'profiles.json'), 'utf8'));
   const fixture = profiles.find(profile => profile.email === credentials.email);
   const fixturePath = path.join(accountsPath, fixture.id + '.json');
-  const tester = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+  const tester = fs.existsSync(fixturePath) ? JSON.parse(fs.readFileSync(fixturePath, 'utf8')) : {};
+  tester.balanceCents = 100000;
+  tester.wageredExactCents = '20000';
   tester.controls = { limits: {}, ...(tester.controls || {}), role: 'tester' };
   fs.writeFileSync(fixturePath, JSON.stringify(tester));
 
   const creator = profiles.find(profile => profile.email === 'recipient@example.invalid');
   const creatorPath = path.join(accountsPath, creator.id + '.json');
-  const creatorWallet = JSON.parse(fs.readFileSync(creatorPath, 'utf8'));
+  const creatorWallet = fs.existsSync(creatorPath) ? JSON.parse(fs.readFileSync(creatorPath, 'utf8')) : {};
+  creatorWallet.balanceCents = 100000;
   creatorWallet.controls = { limits: {}, role: 'streamer' };
   fs.writeFileSync(creatorPath, JSON.stringify(creatorWallet));
   for (const action of ['withdraw-balance', 'cashout']) {
@@ -257,10 +255,30 @@ async function run() {
   const expectedDrop = pack.drops.find(drop => (ticket -= drop.weight) < 0);
   assert.equal(previewItem.name, expectedDrop.name);
   assert.equal(previewItem.cents, expectedDrop.cents);
-  const round = await send('/api/limbo', {
-    body: { action: 'roll', stake: '20000', target: '200', id: randomUUID() },
-  });
+  for (const endpoint of ['limbo', 'mines', 'blackjack', 'keno', 'towers']) {
+    assert.equal((await send('/api/' + endpoint)).status, 403, endpoint);
+    const demo = await send('/api/' + endpoint + '?mode=demo&session=' + randomUUID());
+    assert.equal(demo.status, 200, endpoint);
+    assert.equal(demo.json().balanceCents, 100000, endpoint);
+  }
+  const flipId = randomUUID();
+  const flip = { id: flipId, roundId: flipId, side: 'lightning', stake: '100', step: '0', action: 'start' };
+  assert.equal((await send('/api/coinflip', { body: { ...flip, mode: 'balance' } })).status, 403);
+  const coinDemo = await send('/api/coinflip', { body: { ...flip, mode: 'demo', demoSession: randomUUID() } });
+  assert.equal(coinDemo.status, 200, coinDemo.text);
+  const limboPage = await send('/en/limbo');
+  assert.match(limboPage.text, /<html data-td-demo-only/);
+  const roll = { action: 'roll', stake: '20000', target: '200', id: randomUUID() };
+  assert.equal((await send('/api/limbo', { body: roll })).status, 403);
+  assert.equal((await send('/api/packs/3/open', { body: {} })).status, 403);
+  assert.equal((await send('/api/account/rewards', { body: { action: 'welcome' } })).status, 403);
+  const limboDemo = '/api/limbo?mode=demo&session=' + randomUUID();
+  const demoWallet = await send(limboDemo);
+  assert.equal(demoWallet.json().balanceCents, 100000);
+  const round = await send(limboDemo, { body: roll });
   assert.equal(round.status, 200, round.text);
+  assert.ok(Number.isSafeInteger(round.json().balanceCents));
+  assert.equal(JSON.parse(fs.readFileSync(fixturePath, 'utf8')).balanceCents, 100000);
   const message = 'Hello from the Render test.';
   assert.equal((await send('/api/live-chat', { body: { message } })).status, 200);
   const battle = await send('/_saved/apiv1.sharkdraw.com/api/fight/save', {
@@ -278,7 +296,13 @@ async function run() {
   const login = await send('/auth/signin', { body: credentials });
   assert.equal(login.status, 200, login.text);
   cookie = login.headers['set-cookie'][0].split(';')[0];
-  assert.equal((await send('/api/account/wallet')).json().balanceCents, round.json().balanceCents);
+  assert.equal((await send('/api/account/wallet')).status, 503);
+  assert.equal((await send(limboDemo)).json().balanceCents, 100000);
+  const resumedBattle = await send('/_local/battle/' + battlePath.split('/').pop());
+  assert.equal(resumedBattle.status, 200);
+  assert.equal(resumedBattle.json().preview, true);
+  assert.equal((await send('/_local/battle/' + battlePath.split('/').pop(), { body: {} })).status, 200);
+  assert.equal(JSON.parse(fs.readFileSync(fixturePath, 'utf8')).balanceCents, 100000);
   assert.equal((await send(battlePath)).status, 200);
   const adminUrl = '/Noope-admin';
   const creatorLogin = await send('/auth/signin', { body: { email: 'recipient@example.invalid', password: recipientPassword }, headers: { cookie: '' } });
@@ -362,6 +386,8 @@ async function run() {
   assert.equal((await act('cash-approve', form.id)).json().status, 'approved');
   assert.equal((await act('cash-approve', form.id)).json().status, 'approved');
   assert.match((await cashWallet()).text, /Available \$25\.00/);
+  assert.deepEqual((await send('/api/account/wallet', { headers: playerHeaders })).json(),
+    { balanceCents: 2500, cashBalanceCents: 2500, reservedCents: 0 });
   const firstWithdrawal = randomUUID();
   assert.equal((await send(withdrawalRoute, { headers: playerHeaders, body: { ...withdrawal, id: firstWithdrawal } })).json().status, 'pending');
   assert.match((await cashWallet()).text, /Available \$0\.00 · Pending withdrawals \$25\.00/);
@@ -381,7 +407,7 @@ async function run() {
   } finally { restored.close(); }
   console.log('PASS manual cashier HTTP: pending claims, authorized one-click approval, replay protection, isolated cash, payout reservation and release, and disk persistence.');
 
-  console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, virtual tips and retries, restart persistence, administrator MFA and authorization, live chat, and blocked cashier.');
+  console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, cash-only Wallet, isolated game demos, restart persistence, administrator MFA and authorization, live chat, and blocked cashier.');
 }
 
 run().catch(error => {

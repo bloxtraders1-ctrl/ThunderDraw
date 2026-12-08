@@ -53,10 +53,10 @@ function withTesterPackOdds(pack, divisor) {
   return { ...pack, weight: total, drops };
 }
 
-function packDocument(source, pack, account, reward, templateId = pack.id, streamer = '') {
+function packDocument(source, pack, account, reward, templateId = pack.id, streamer = '', demoOnly = false) {
   const probability = fraction => (fraction * 100).toFixed(4) + '%';
   const state = {
-    signedIn: Boolean(account), reward: reward?.kind || '', level: reward?.level,
+    signedIn: Boolean(account), ...(demoOnly && { demoOnly: true }), reward: reward?.kind || '', level: reward?.level,
     locked: reward ? !['ready', 'guest'].includes(reward.status.kind) : false,
     label: reward?.status.label, packId: pack.id, priceCents: pack.cents, streamer,
     ...(reward && { dropOdds: pack.drops.map(({ name, cents, weight }) => ({
@@ -81,9 +81,9 @@ function adaptOpeningChunk(source) {
     ['(0,r.useEffect)(()=>(_.current=!0,()=>{_.current=!1}),[]);let[A,L]', '(0,r.useEffect)(()=>(_.current=!0,()=>{_.current=!1}),[]);let[tdBorrowPercent,tdSetBorrowPercent]=(0,r.useState)(0),[tdBorrowOpen,tdSetBorrowOpen]=(0,r.useState)(false);let[A,L]'],
     ['[Y,G]=(0,r.useState)(()=>V?(0,p.seedMysteryBoxAddCaseSelection)(V):[])', '[Y,G]=(0,r.useState)(()=>V?td?.reward==="welcome"?[{...V,quantity:3}]:(0,p.seedMysteryBoxAddCaseSelection)(V):[])'],
     ['try{Q?await X.current?.demoAll({fast:k}):await q.current?.demoSpin({fast:k})}finally{E.current=', 'try{if(td){let w=u(await td.preview(),e.dropItems);if(w)await q.current?.spinToWinner(w,{fast:k})}else Q?await X.current?.demoAll({fast:k}):await q.current?.demoSpin({fast:k})}catch(error){td?.notice(error.message)}finally{E.current='],
-    ['if(!o)return;if(!n)return void x("login");if(!e.id||E.current||eo||h.isPending||T)return;', 'if(!o&&!td)return;if(td?!td.signedIn:!n)return void(td?td.signIn():x("login"));if(!e.id||E.current||eo||h.isPending||T)return;'],
+    ['if(!o)return;if(!n)return void x("login");if(!e.id||E.current||eo||h.isPending||T)return;', 'if(!o&&!td||td?.demoOnly)return;if(td?!td.signedIn:!n)return void(td?td.signIn():x("login"));if(!e.id||E.current||eo||h.isPending||T)return;'],
     ['_.current&&O(n)}catch{}finally{r(),E.current=', '_.current&&O(n);td?.presentPayout()}catch(error){td?.notice(error.message)}finally{r(),E.current='],
-    ['onMultipleChange:e=>{E.current||P(l(e))},freeOpen:R,locked:T,onOpen:()=>{ed()},onDemoSpin:()=>{ec()},onAddCase:!R&&V?()=>L(!0):void 0', 'onMultipleChange:td?void 0:e=>{E.current||P(l(e))},freeOpen:R,locked:T,localLabel:td?.reward?(tdClaimed?"Pack opened":td.label):td?.streamer==="practice"?"Open with practice credit":td?.streamer==="claim"?"Open with streamer balance":td?.streamer?"Open with session funds":td?"Open for "+td.borrowPrice(tdBorrowPercent):undefined,onOpen:()=>{ed()},onDemoSpin:R&&td?void 0:()=>{ec()},onAddCase:!td&&!R&&V?()=>L(!0):void 0'],
+    ['onMultipleChange:e=>{E.current||P(l(e))},freeOpen:R,locked:T,onOpen:()=>{ed()},onDemoSpin:()=>{ec()},onAddCase:!R&&V?()=>L(!0):void 0', 'onMultipleChange:td?void 0:e=>{E.current||P(l(e))},freeOpen:R,locked:T||td?.demoOnly,localLabel:td?.demoOnly?"Cash play unavailable":td?.reward?(tdClaimed?"Pack opened":td.label):td?.streamer==="practice"?"Open with practice credit":td?.streamer==="claim"?"Open with streamer balance":td?.streamer?"Open with session funds":td?"Open for "+td.borrowPrice(tdBorrowPercent):undefined,onOpen:()=>{ed()},onDemoSpin:R&&td?void 0:()=>{ec()},onAddCase:!td&&!R&&V?()=>L(!0):void 0'],
     ['(0,t.jsx)(eg,{detail:e,children:Q?', '(0,t.jsxs)("section",{className:"td-pack-opening-panel","aria-label":"Pack opening",children:[(0,t.jsx)(eg,{detail:e,children:Q?'],
     ['(0,t.jsx)(ek,{price:el,multiple:B,', '(0,t.jsxs)("div",{className:"td-pack-opening-controls",children:[(0,t.jsx)(ek,{price:el,multiple:B,borrowTrigger:td?.borrowButton(t,tdBorrowPercent,tdBorrowOpen,tdSetBorrowOpen,eo||h.isPending),'],
     ['}),Q?(0,t.jsx)(eS,{columns:es', '}),td?.borrowPanel(t,tdBorrowPercent,tdSetBorrowPercent,tdBorrowOpen,eo||h.isPending)]})]}),Q&&!R?(0,t.jsx)(eS,{columns:es'],

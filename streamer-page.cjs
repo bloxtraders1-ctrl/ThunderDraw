@@ -231,7 +231,7 @@ function bannerCard(code) {
   </section>`;
 }
 
-function streamerPage(account, wallet, affiliate, { local, params, now, packs, coinflipEnabled = true, error = '', boardURL = '' }) {
+function streamerPage(account, wallet, affiliate, { local, params, now, packs, coinflipEnabled = true, balancePlayAvailable = true, error = '', boardURL = '' }) {
   const streamer = wallet.streamer || {};
   const terms = streamerTerms(wallet);
   const tools = params.get('tab') === 'tools';
@@ -252,7 +252,8 @@ function streamerPage(account, wallet, affiliate, { local, params, now, packs, c
     </header>
     ${error || saved ? `<p class="td-creator-message" role="${error ? 'alert' : 'status'}">${escapeHTML(error || saved)}</p>` : ''}
     ${tools ? referralTools(account, wallet, affiliate, terms, local, now, blocked, boardURL) : `
-      ${balances(wallet, streamer, terms, packs, now, blocked, coinflipEnabled)}
+      ${balancePlayAvailable ? balances(wallet, streamer, terms, packs, now, blocked, coinflipEnabled)
+        : '<section class="td-creator-panel"><h2>Balance play</h2><p>Cash play is currently unavailable.</p></section>'}
       ${sessionCard(streamer, blocked)}
       <section class="td-creator-panel td-creator-stats"><h2>Lifetime stats</h2><dl class="td-creator-metrics">
         ${mark('Balance claimed', dollars(received))}${mark('Referred players', affiliate.referrals.length)}

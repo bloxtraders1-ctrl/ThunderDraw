@@ -54,7 +54,8 @@
   const suitNames = ['spades', 'hearts', 'clubs', 'diamonds'];
   const outcomes = { blackjack: 'Blackjack', win: 'Win', push: 'Push', loss: 'Loss', bust: 'Bust' };
 
-  let mode = signedIn ? 'balance' : 'demo';
+  const demoOnly = Boolean(document.documentElement?.hasAttribute?.('data-td-demo-only'));
+  let mode = signedIn && !demoOnly ? 'balance' : 'demo';
   let demoSession;
   let current;
   let busy = false;
@@ -121,7 +122,7 @@
     const active = !isLimbo && current?.round?.status === 'active';
     const locked = busy || Boolean(autoRun);
     demoToggle.setAttribute('aria-checked', String(mode === 'demo'));
-    demoToggle.disabled = !signedIn || locked;
+    demoToggle.disabled = demoOnly || !signedIn || locked;
     stake.disabled = Boolean(active || locked);
     for (const button of stakeFactors) button.disabled = stake.disabled;
     if (isLimbo) {
@@ -485,6 +486,7 @@
   });
   demoToggle.addEventListener('click', () => {
     if (!signedIn || busy || autoRun) return;
+    if (demoOnly) return;
     mode = mode === 'demo' ? 'balance' : 'demo';
     if (mode === 'demo') session(true);
     current = retry = undefined;

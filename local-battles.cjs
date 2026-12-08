@@ -78,8 +78,8 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     if (seatCount(format) !== num) throw Error('Seat count does not match the selected format.');
     return quote(config, parseBorrow(params.get('borrow')));
   }
-  function create(setup, ownerId, audience) {
-    return save(fromSetup(setup, ownerId, audience));
+  function create(setup, ownerId, audience, demoOnly = false) {
+    return save({ ...fromSetup(setup, ownerId, audience), ...(demoOnly && { demoOnly: true }) });
   }
   function fromSetup(setup, ownerId, audience = 'public', id, sponsorship) {
     const room = prepareRoom(setup.settings, setup.lineup.map(item => item.name), ownerId, undefined, id, setup.borrow);
@@ -107,9 +107,9 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const filled = { ...room, bots: [...bots, seat].sort((a, b) => a - b) };
     return filled.bots.length === seatCount(room.config.format) - 1 ? start(filled, settle, clientSeed, undefined, divisorForSeat) : save(filled);
   }
-  function recreate(room, ownerId) {
-    return save({ ...prepareRoom(room.config, room.lineup, ownerId, undefined, undefined, ownerId ? room.borrow ?? 0 : 0),
-      audience: room.audience ?? 'public' });
+  function recreate(room, ownerId, demoOnly = false) {
+    return save({ ...prepareRoom(room.config, room.lineup, ownerId, undefined, undefined, ownerId && !demoOnly ? room.borrow ?? 0 : 0),
+      audience: room.audience ?? 'public', ...(demoOnly && { demoOnly: true }) });
   }
   function view(room) {
     const art = Object.fromEntries([...new Set(room.config.ids)].map(id => {

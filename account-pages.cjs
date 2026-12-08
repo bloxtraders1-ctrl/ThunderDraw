@@ -354,7 +354,7 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
     ${statsGrid([
       ['Packs opened', collected.length - upgrades], ['Battles completed', settledBattles],
       ['Total deposits', '$' + credits(totalDeposits(wallet))], ['Withdrawals sent', '$' + credits(withdrawals)],
-      ['Total qualifying wager', formatWager(wagered, true)], ['Wallet balance', '$<span data-wallet-balance>' + credits(wallet.balanceCents) + '</span>'],
+      ['Total qualifying wager', formatWager(wagered, true)], ['Wallet balance', wallet.cashWalletUnavailable ? 'Unavailable' : '$<span data-wallet-balance>' + credits(wallet.balanceCents) + '</span>'],
       ['Referral credits claimed', '$' + credits(wallet.affiliateClaimedCents || 0)],
       ['Saved Originals rounds', (wallet.coinflip?.history || []).length + Object.values(wallet.houseGames || {}).reduce((total, game) => total + (game.history?.length || 0), 0)]
     ], true)}</section>` : '';

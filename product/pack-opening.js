@@ -21,7 +21,7 @@
     return borrow;
   }
 
-  function canBorrow() { return !state.reward && !state.streamer && state.priceCents > 0; }
+  function canBorrow() { return !state.demoOnly && !state.reward && !state.streamer && state.priceCents > 0; }
 
   function borrowButton({ jsx }, percent, expanded, setExpanded, busy) {
     if (!canBorrow()) return null;

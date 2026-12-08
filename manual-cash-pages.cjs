@@ -17,6 +17,7 @@ const methods = addresses => Object.entries(addresses).flatMap(([asset, networks
   Object.entries(networks).map(([network, address]) => ({ asset, network, address })));
 
 function cashWalletPage(balance, history, addresses, securityWallet, status, error) {
+  if (!balance) return '<main class="td-profile-page"><section class="td-profile-card"><h1>Cash wallet</h1><p>Cash wallet is currently unavailable.</p></section></main>';
   const depositForms = methods(addresses).map(({ asset, network, address }) => `
     <details><summary>${text(asset)} · ${text(network)}</summary>
       <form method="post" action="/auth/deposit">

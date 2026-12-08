@@ -831,8 +831,10 @@ async function coinflip() {
   </li>`).join('');
   let shownLevels = levelsFor(state.active);
   let demoActive = null;
-  let demoSession, demoBalanceCents;
-  let demoMode = false;
+  const demoOnly = Boolean(document.documentElement?.hasAttribute?.('data-td-demo-only'));
+  let demoSession = demoOnly ? crypto.randomUUID() : undefined;
+  let demoBalanceCents = demoOnly ? demoStartingBalanceCents : undefined;
+  let demoMode = demoOnly;
   let pending = null;
   let busy = false;
   app.innerHTML = `
@@ -939,7 +941,7 @@ async function coinflip() {
     get('cf-inputs').disabled = busy || Boolean(pending);
     get('cf-stake-controls').disabled = Boolean(round);
     get('cf-flip').disabled = busy || (!pending && !round && (!stake || stake > spendableBalance()));
-    demoSwitch.disabled = busy || Boolean(pending);
+    demoSwitch.disabled = demoOnly || busy || Boolean(pending);
     get('cf-cashout').hidden = !round;
     get('cf-cashout').disabled = busy || Boolean(pending);
     if (round) get('cf-cashout').textContent = `Cash out ${money(round.payoutCents)}`;
@@ -1024,7 +1026,7 @@ async function coinflip() {
   });
   stakeInput.addEventListener('input', updateControls);
   demoSwitch.onclick = () => {
-    if (busy || pending) return;
+    if (demoOnly || busy || pending) return;
     demoMode = !demoMode;
     if (demoMode) {
       demoSession = crypto.randomUUID();
@@ -1107,6 +1109,7 @@ async function coinflip() {
     }
   });
 
+  demoSwitch.setAttribute('aria-checked', String(demoMode));
   window.addEventListener('td:wallet-balance', event => {
     state.balanceCents = event.detail;
     if (!busy) updateControls();
