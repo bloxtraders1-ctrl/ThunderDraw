@@ -14,7 +14,7 @@ function activeDepositAddresses(settings) {
     for (const [network, baseAddress] of Object.entries(networks || {})) {
       const key = currency + ':' + network;
       const address = Object.hasOwn(overrides, key) ? overrides[key] : baseAddress;
-      if (address) result[currency][network] = address;
+      if (typeof address === 'string' && validDestination(network, address)) result[currency][network] = address;
     }
   }
   return result;
@@ -25,6 +25,7 @@ function receivingAddress(settings, currency, network, entered) {
   const current = activeDepositAddresses(settings)[currency]?.[network];
   if (!current) return '';
   if (!entered || entered === current) return current;
+  if (typeof entered !== 'string' || !validDestination(network, entered)) return '';
   return (settings?.addressChanges || []).some(change =>
     change.currency === currency && change.network === network && change.previous === entered) ? entered : '';
 }

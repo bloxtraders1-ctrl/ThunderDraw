@@ -88,4 +88,8 @@ function transactionReference(network, input) {
   return { reference, key: chain + ':' + raw };
 }
 
-module.exports = { validDestination, transactionReference };
+function tronHexAddress(address) {
+  return base58Check(address, [65]) ? decodeBase58(address, base58).subarray(1, 21).toString('hex') : '';
+}
+
+module.exports = { validDestination, transactionReference, tronHexAddress };

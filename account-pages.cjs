@@ -348,7 +348,9 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
   const view = route === '/en/affiliate' ? affiliatePage(account, wallet, affiliate, local)
     : route === '/en/account/activity' ? activityPage(wallet)
     : route === '/en/account/payments' ? paymentsPage(wallet, query)
-    : route === '/en/account/security' ? securityPage(wallet, securityOptions)
+    : route === '/en/account/security' ? securityPage(wallet, securityOptions) + `
+      <section class="td-profile-card td-security-card"><h2>Account ID</h2>
+        <code class="td-setup-key">${escapeHTML(account.id)}</code></section>`
     : route !== '/en/account' ? recordsPage(route, wallet, recentBattles, collected)
       : `<section class="td-profile-card"><h2>Personal info</h2>
         <form method="post" action="/auth/profile" class="td-profile-form">

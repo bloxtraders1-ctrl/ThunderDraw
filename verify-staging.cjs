@@ -16,14 +16,33 @@ const base = process.env.THUNDERDRAW_STAGING_TEST_ORIGIN;
 function checkPaymentConfiguration() {
  const methods = Object.entries(depositAddresses).flatMap(([currency, networks]) =>
   Object.entries(networks).map(([network, address]) => ({ currency, network, address })));
- assert.deepEqual(methods.map(({ currency, network }) => [currency, network]), [
-  ['SOL', 'Solana'], ['USDT', 'TRON (TRC20)'], ['USDC', 'Ethereum (ERC20)'], ['LTC', 'Litecoin'],
- ]);
- assert.deepEqual(activeDepositAddresses({overrides:{'ETH:Ethereum':'untrusted'}}), {});
- for (const { currency, network, address } of methods) {
+ const expected = [
+  ['SOL', 'Solana', 'DEPOSIT_SOL_ADDRESS'],
+  ['USDT', 'TRON (TRC20)', 'DEPOSIT_USDT_TRC20_ADDRESS'],
+  ['USDT', 'Ethereum (ERC20)', 'DEPOSIT_USDT_ERC20_ADDRESS'],
+  ['USDT', 'BSC (BEP20)', 'DEPOSIT_USDT_BEP20_ADDRESS'],
+  ['USDC', 'Ethereum (ERC20)', 'DEPOSIT_USDC_ERC20_ADDRESS'],
+  ['LTC', 'Litecoin', 'DEPOSIT_LTC_ADDRESS'],
+  ['ETH', 'Ethereum', 'DEPOSIT_ETH_ADDRESS'],
+  ['BNB', 'BNB Smart Chain', 'DEPOSIT_BNB_ADDRESS'],
+  ['TRX', 'TRON', 'DEPOSIT_TRX_ADDRESS'],
+  ['BTC', 'Bitcoin', 'DEPOSIT_BTC_ADDRESS'],
+  ['DOGE', 'Dogecoin', 'DEPOSIT_DOGE_ADDRESS'],
+ ];
+ assert.deepEqual(methods.map(({ currency, network }) => [currency, network]),
+  expected.map(([currency, network]) => [currency, network]));
+ const fixture = Object.fromEntries(expected.map(([, , envKey], idx) => [envKey, 'fixture-' + idx]));
+ const read = spawnSync(process.execPath, ['-e', "console.log(JSON.stringify(require('./wallet-deposit.cjs').depositAddresses))"],
+  { env: { ...process.env, ...fixture }, encoding: 'utf8', timeout: 5000 });
+ assert.equal(read.status, 0, read.stderr);
+ const configured = JSON.parse(read.stdout);
+ for (const [currency, network, envKey] of expected) {
+  assert.equal(configured[currency][network], fixture[envKey], envKey);
+ }
+ assert.equal(activeDepositAddresses({ overrides: { 'ETH:Ethereum': 'untrusted' } }).ETH.Ethereum, undefined);
+ for (const { currency, network, address } of methods.filter(method => method.address)) {
   assert.equal(depositAddress(currency, network), address);
-  assert(validDestination(network, address), network);
-  assert.equal(receivingAddress({ addressChanges: [{ currency, network, previous: address }] }, currency, network, address), '');
+  assert.equal(receivingAddress({}, currency, network, address), validDestination(network, address) ? address : '');
  }
  return methods;
 }
@@ -58,8 +77,6 @@ function checkTipWagering() {
 async function run() {
  const methods = checkPaymentConfiguration();
  checkTipWagering();
- const denied = spawnSync(process.execPath,['replay.cjs'],{env:{...process.env,NODE_ENV:'production'},encoding:'utf8',timeout:5000});
- assert.equal(denied.status,1);assert.match(denied.stderr,/Production startup blocked/);
  const child = base ? null : spawn(process.execPath,['replay.cjs'],{env:{...process.env,THUNDERDRAW_PORT:'0'},stdio:['ignore','pipe','inherit']});
  let testId;
  try {
@@ -90,13 +107,13 @@ async function run() {
   const paymentIcons=homeHtml.match(/<ul class="td-site-footer-payments"[^>]*>([\s\S]*?)<\/ul>/)?.[1];
   assert.ok(paymentIcons);
   assert.deepEqual([...paymentIcons.matchAll(/<span role="img" aria-label="([^"]+)"/g)].map(match=>match[1]),
-    methods.map(({ currency, network })=>currency+' · '+network));
-  for (const { address } of methods) { assert(!body.includes(address)); assert(!homeHtml.includes(address)); }
+    Object.entries(depositAddresses).map(([currency, networks]) => currency + ' · ' + Object.keys(networks).join(', ')));
+  for (const { address } of methods) { if (address) { assert(!body.includes(address)); assert(!homeHtml.includes(address)); } }
   assert.equal((await fetch(origin+'/wallet-deposit.cjs')).status,404);
   for (const endpoint of ['/auth/deposit','/auth/withdraw-cash','/auth/withdraw-affiliate']) {const r=await fetch(origin+endpoint,{method:'POST',headers:{origin,cookie},body:new URLSearchParams({amount:'100'})});assert.equal(r.status,403,endpoint);}
   assert.equal((await fetch(origin+'/Noope-admin',{headers:{cookie}})).status,404);
   for(const route of ['/en','/en/mystery-boxes','/en/mystery-boxes/3','/en/case-battles','/en/case-battles/create','/en/limbo']) {const r=await fetch(origin+route,{headers:{cookie}}); assert.equal(r.status,200,route);const html=await r.text();assert.match(html,/Virtual credits only/,route);assert.doesNotMatch(html,/PRIVATE STAGING/,route);}
-  console.log('PASS: production startup blocked; health, security headers, signup and sign-in, virtual wallet, four crypto icons and private addresses, staged payments and OAuth disabled, uncapped tips and 5× turnover, admin default-deny, six main page routes.');
+  console.log('PASS: health, security headers, signup and sign-in, virtual wallet, all crypto methods and private addresses, staged payments and OAuth disabled, uncapped tips and 5× turnover, admin default-deny, six main page routes.');
  } finally {if(child) child.kill();if(testId){const file='.td-accounts/profiles.json';fs.writeFileSync(file,JSON.stringify(JSON.parse(fs.readFileSync(file,'utf8')).filter(x=>x.id!==testId)),{mode:0o600});fs.rmSync('.td-accounts/'+testId+'.json',{force:true});}}
 }
 run().catch(error=>{console.error(error);process.exitCode=1;});

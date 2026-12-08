@@ -97,10 +97,10 @@ function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => fal
     return null;
   }
 
-  function establish(req, res, account) {
+  function establish(req, res, account, verifiedFactor = false) {
     sessions.delete(getCookie(req, sessionCookie));
     const token = randomToken();
-    remember(sessions, token, { id: account.id, signedAt: Date.now() }, sessionLifetime);
+    remember(sessions, token, { id: account.id, signedAt: Date.now(), verifiedFactor }, sessionLifetime);
     setCookie(res, sessionCookie, token, sessionLifetime);
     onSignIn(req, account);
   }
@@ -133,8 +133,13 @@ function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => fal
     if (!validate(account.id)) return '/en/account/verify?status=invalid';
     challenges.delete(getCookie(req, factorCookie));
     setCookie(res, factorCookie, '', 0);
-    establish(req, res, account);
+    establish(req, res, account, true);
     return pending.next;
+  }
+
+  function factorVerified(req, id) {
+    const entry = sessions.get(getCookie(req, sessionCookie));
+    return Boolean(entry && entry.id === id && entry.expires > Date.now() && entry.verifiedFactor && needsFactor(id));
   }
 
   const recent = req => Date.now() - (sessions.get(getCookie(req, sessionCookie))?.signedAt || 0) < 15 * 60_000;
@@ -203,7 +208,7 @@ function createGoogleAuth(profiles, onSignIn = () => {}, needsFactor = () => fal
     return redirect(res, '/en/account');
   }
 
-  return { configured, callback, session, start, finish, signIn, signOut, challenge, finishFactor, recent, revokeOtherSessions, sessionKey: req => getCookie(req, sessionCookie) };
+  return { configured, callback, session, start, finish, signIn, signOut, challenge, finishFactor, factorVerified, recent, revokeOtherSessions, sessionKey: req => getCookie(req, sessionCookie) };
 }
 
 module.exports = { createGoogleAuth };

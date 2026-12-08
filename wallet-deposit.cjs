@@ -4,6 +4,7 @@
 const currencies = {
   USDT: ['TRON (TRC20)', 'Ethereum (ERC20)', 'BSC (BEP20)'],
   ETH: ['Ethereum'],
+  USDC: ['Ethereum (ERC20)'],
   BTC: ['Bitcoin'],
   TRX: ['TRON'],
   BNB: ['BNB Smart Chain'],
@@ -16,17 +17,18 @@ const envAddress = name => (process.env[name] || '').trim() || undefined;
 
 // Receiving addresses come from Render environment variables. No addresses in git.
 const depositAddresses = {
+  SOL: { Solana: envAddress('DEPOSIT_SOL_ADDRESS') },
   USDT: {
     'TRON (TRC20)': envAddress('DEPOSIT_USDT_TRC20_ADDRESS'),
     'Ethereum (ERC20)': envAddress('DEPOSIT_USDT_ERC20_ADDRESS'),
     'BSC (BEP20)': envAddress('DEPOSIT_USDT_BEP20_ADDRESS'),
   },
-  ETH: { Ethereum: envAddress('DEPOSIT_ETH_ADDRESS') },
-  BTC: { Bitcoin: envAddress('DEPOSIT_BTC_ADDRESS') },
-  TRX: { TRON: envAddress('DEPOSIT_TRX_ADDRESS') },
-  BNB: { 'BNB Smart Chain': envAddress('DEPOSIT_BNB_ADDRESS') },
-  SOL: { Solana: envAddress('DEPOSIT_SOL_ADDRESS') },
+  USDC: { 'Ethereum (ERC20)': envAddress('DEPOSIT_USDC_ERC20_ADDRESS') },
   LTC: { Litecoin: envAddress('DEPOSIT_LTC_ADDRESS') },
+  ETH: { Ethereum: envAddress('DEPOSIT_ETH_ADDRESS') },
+  BNB: { 'BNB Smart Chain': envAddress('DEPOSIT_BNB_ADDRESS') },
+  TRX: { TRON: envAddress('DEPOSIT_TRX_ADDRESS') },
+  BTC: { Bitcoin: envAddress('DEPOSIT_BTC_ADDRESS') },
   DOGE: { Dogecoin: envAddress('DEPOSIT_DOGE_ADDRESS') },
 };
 

@@ -3,7 +3,7 @@ const vip = require('./vip.cjs');
 
 const { randomUUID } = require('node:crypto');
 const { escapeHTML, credits } = require('./account-pages.cjs');
-const { accountPolicy, accountStatuses, limitLabels, accountRoles, accountRole, testerDemoDivisor } = require('./account-controls.cjs');
+const { accountPolicy, accountStatuses, limitLabels, accountRoles, accountRole } = require('./account-controls.cjs');
 const { reviewFlags } = require('./review-flags.cjs');
 const { racePage } = require('./race-page.cjs');
 const { streamerTerms } = require('./streamer.cjs');
@@ -11,7 +11,11 @@ const { minimumClaimTurnover } = require('./streamer-funding.cjs');
 const { depositAddresses } = require('./wallet-deposit.cjs');
 
 const adminRoute = '/Noope-admin';
-const stagingAdminId = process.env.THUNDERDRAW_STAGING_ADMIN_ID || '';
+const hosted = process.env.RENDER === 'true' || Boolean(process.env.THUNDERDRAW_PUBLIC_ORIGIN);
+const configuredAdminIds = (process.env.THUNDERDRAW_ADMIN_IDS || '').split(',').map(id => id.trim().toLowerCase());
+const adminIds = new Set(configuredAdminIds.filter(id => /^[a-f0-9]{64}$/.test(id)));
+const stagingAdminId = !hosted && !adminIds.size ? process.env.THUNDERDRAW_STAGING_ADMIN_ID : '';
+if (/^[a-f0-9]{64}$/.test(stagingAdminId ?? '')) adminIds.add(stagingAdminId);
 const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 const accountCode = id => id.slice(0, 12).toUpperCase();
 const readableDate = value => Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? dateFormat.format(value) : '—';
@@ -43,7 +47,7 @@ const noticeText = {
 const flagTypes = { address: 'Shared withdrawal address', ip: 'Shared sign-in IP', deposit: 'Repeated deposit TXID' };
 
 function isAdmin(requester, listAccounts) {
-  return Boolean(requester && /^[a-f0-9]{64}$/.test(stagingAdminId) && requester.id === stagingAdminId && listAccounts().some(account => account.id === requester.id));
+  return Boolean(requester && adminIds.has(requester.id) && listAccounts().some(account => account.id === requester.id));
 }
 
 function copyField(label, value) {
@@ -125,7 +129,7 @@ function userDetail(account, actor) {
         ${hidden('operation', 'controls')}${hidden('member', account.id)}
         <label>Role<select name="accountRole">${Object.entries(accountRoles).map(([key, label]) =>
           `<option value="${key}"${key === role ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
-        <p>All roles use standard paid odds and can earn race prizes. Tester demo odds are ${100 / testerDemoDivisor}% of standard in Coinflip and pack previews.</p>
+        <p>All roles use the same odds in games and previews.</p>
         <label>Account status<select name="accountStatus">${Object.entries(accountStatuses)
           .filter(([key]) => actor !== account.id || key === 'active')
           .map(([key, label]) => `<option value="${key}"${key === status ? ' selected' : ''}>${label}</option>`).join('')}</select></label>

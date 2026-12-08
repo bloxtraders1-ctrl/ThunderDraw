@@ -7,11 +7,6 @@ const accountStatuses = {
 };
 const accountRoles = { user: 'User', streamer: 'Streamer', 'vip-user': 'VIP User', tester: 'Tester' };
 const accountRole = wallet => wallet.controls?.role || 'user';
-// Tester odds: 40% of normal (2.5× divisor) on demo AND real play. User and other roles: 100%.
-const testerDemoDivisor = 2.5;
-const testerPlayDivisor = 2.5;
-const demoOddsDivisor = wallet => accountRole(wallet) === 'tester' ? testerDemoDivisor : 1;
-const playOddsDivisor = wallet => accountRole(wallet) === 'tester' ? testerPlayDivisor : 1;
 const limitLabels = {
   maxStake: 'Per stake',
   dailyStake: 'Daily stakes',
@@ -124,5 +119,5 @@ function adjustBalance(wallet, fields, actor, now) {
 module.exports = {
   accountStatuses, limitLabels, accountPolicy, accountHold, stakeLimit, trackDailyStake,
   withdrawalLimit, depositLimit, parseDollars, saveControls, adjustBalance, audit,
-  accountRoles, accountRole, demoOddsDivisor, playOddsDivisor, testerDemoDivisor, testerPlayDivisor,
+  accountRoles, accountRole,
 };

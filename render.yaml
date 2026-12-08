@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: thunderdraw-preview
+    name: thunderdraw
     runtime: node
     plan: 0.5c-512mb
     region: singapore
@@ -9,15 +9,11 @@ services:
     healthCheckPath: /healthz
     autoDeployTrigger: "off"
     disk:
-      name: preview-data
+      name: thunderdraw-data
       mountPath: /var/data
       sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: "24"
-      - key: THUNDERDRAW_RENDER_PREVIEW
-        value: "1"
       - key: THUNDERDRAW_DATA_DIR
         value: /var/data
-      - key: THUNDERDRAW_PREVIEW_PASSWORD
-        sync: false
