@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { normalizedQuote, verifyCashTransfer, rails } = require('./cash-chain.cjs');
 const { validPaymentNetwork } = require('./wallet-deposit.cjs');
 const { transactionReference, validDestination } = require('./crypto-details.cjs');
-const { minDeposit, minWithdrawal } = require('./wager-policy.cjs');
+const { minDeposit, minWithdrawal, wagerCredit, dollars } = require('./wager-policy.cjs');
 
 const accountPattern = /^[a-f0-9]{64}$/;
 const orderPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -71,6 +71,16 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       WHERE status = 'pending' AND chain_key IS NOT NULL;
     CREATE INDEX IF NOT EXISTS cash_manual_queue ON cash_manual(status, created_at);
     CREATE INDEX IF NOT EXISTS cash_manual_account ON cash_manual(account, created_at);
+    CREATE TABLE IF NOT EXISTS cash_deposit_bonuses (
+      id TEXT PRIMARY KEY REFERENCES cash_manual(id),
+      cents INTEGER NOT NULL CHECK(cents > 0),
+      required INTEGER NOT NULL CHECK(required > 0),
+      treasury TEXT
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_bonus_turnover (
+      account TEXT PRIMARY KEY,
+      remaining INTEGER NOT NULL CHECK(remaining BETWEEN 0 AND 9007199254740991)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_manual_journal (
       sequence INTEGER PRIMARY KEY,
       order_id TEXT NOT NULL REFERENCES cash_manual(id),
@@ -97,6 +107,28 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       PRIMARY KEY(account, id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS cash_plays_history ON cash_plays(account, game, created_at);
+    CREATE TABLE IF NOT EXISTS cash_game_state (
+      account TEXT NOT NULL,
+      game TEXT NOT NULL,
+      treasury TEXT NOT NULL,
+      liability INTEGER NOT NULL CHECK(liability BETWEEN 0 AND 9007199254740991),
+      state TEXT NOT NULL,
+      PRIMARY KEY(account, game)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_game_actions (
+      account TEXT NOT NULL,
+      id TEXT NOT NULL,
+      game TEXT NOT NULL,
+      treasury TEXT NOT NULL,
+      stake INTEGER NOT NULL CHECK(stake >= 0),
+      payout INTEGER NOT NULL CHECK(payout >= 0),
+      signature TEXT NOT NULL,
+      result TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY(account, id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cash_plays_daily ON cash_plays(account, created_at);
+    CREATE INDEX IF NOT EXISTS cash_game_actions_daily ON cash_game_actions(account, created_at);
     CREATE TABLE IF NOT EXISTS cash_journal (
       sequence INTEGER PRIMARY KEY,
       order_id TEXT NOT NULL REFERENCES cash_orders(id),
@@ -130,10 +162,20 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   const getManual = db.prepare('SELECT * FROM cash_manual WHERE id = ?');
   const getSettledReference = db.prepare(`SELECT id FROM cash_manual WHERE chain_key = ? AND status IN ('approved','sent')`);
   const pendingReference = db.prepare("SELECT id FROM cash_manual WHERE account = ? AND chain_key = ? AND status = 'pending'");
-  const listManual = db.prepare('SELECT * FROM cash_manual WHERE account = ? ORDER BY created_at DESC, id DESC LIMIT 50');
-  const manualQueue = db.prepare(`SELECT r.*, EXISTS (
+  const getBonus = db.prepare('SELECT * FROM cash_deposit_bonuses WHERE id = ?');
+  const addBonus = db.prepare('INSERT INTO cash_deposit_bonuses (id, cents, required) VALUES (?, ?, ?)');
+  const markBonus = db.prepare('UPDATE cash_deposit_bonuses SET treasury = ? WHERE id = ?');
+  const getTurnover = db.prepare('SELECT remaining FROM cash_bonus_turnover WHERE account = ?');
+  const writeTurnover = db.prepare(`INSERT INTO cash_bonus_turnover VALUES (?, ?)
+    ON CONFLICT(account) DO UPDATE SET remaining=excluded.remaining`);
+  const bonusRemaining = account => getTurnover.get(account)?.remaining ?? 0;
+  const listManual = db.prepare(`SELECT r.*, b.cents AS bonus_cents, b.required AS bonus_required
+    FROM cash_manual r LEFT JOIN cash_deposit_bonuses b ON b.id=r.id
+    WHERE r.account = ? ORDER BY r.created_at DESC, r.id DESC LIMIT 50`);
+  const manualQueue = db.prepare(`SELECT r.*, b.cents AS bonus_cents, b.required AS bonus_required, EXISTS (
     SELECT 1 FROM cash_manual d WHERE d.chain_key = r.chain_key AND d.id <> r.id AND d.status IN ('pending','approved','sent')
-  ) AS duplicate_reference FROM cash_manual r WHERE r.status = 'pending' ORDER BY r.created_at, r.id LIMIT 100`);
+  ) AS duplicate_reference FROM cash_manual r LEFT JOIN cash_deposit_bonuses b ON b.id=r.id
+    WHERE r.status = 'pending' ORDER BY r.created_at, r.id LIMIT 100`);
   const countManual = db.prepare("SELECT count(*) AS total FROM cash_manual WHERE account = ? AND kind = ? AND status = 'pending'");
   const addManual = db.prepare(`INSERT INTO cash_manual
     (id, account, kind, status, cents, asset, network, address, reference, chain_key, created_at)
@@ -144,10 +186,16 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
 
   const getPlay = db.prepare('SELECT * FROM cash_plays WHERE account = ? AND id = ?');
   const listPlays = db.prepare('SELECT result, created_at FROM cash_plays WHERE account = ? AND game = ? ORDER BY created_at DESC, rowid DESC LIMIT 12');
-  const dailyPlays = db.prepare('SELECT stake FROM cash_plays WHERE account = ? AND created_at >= ?');
+  const dailyPlays = db.prepare(`SELECT stake FROM cash_plays WHERE account = ? AND created_at >= ?
+    UNION ALL SELECT stake FROM cash_game_actions WHERE account = ? AND created_at >= ? AND stake > 0`);
   const addPlay = db.prepare(`INSERT INTO cash_plays
     (account, id, game, treasury, stake, payout, max_payout, signature, result, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const getGameAction = db.prepare('SELECT * FROM cash_game_actions WHERE account = ? AND id = ?');
+  const getGameState = db.prepare('SELECT * FROM cash_game_state WHERE account = ? AND game = ?');
+  const writeGameState = db.prepare(`INSERT INTO cash_game_state VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(account, game) DO UPDATE SET treasury=excluded.treasury, liability=excluded.liability, state=excluded.state`);
+  const writeGameAction = db.prepare('INSERT INTO cash_game_actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
   function atomic(update) {
     db.exec('BEGIN IMMEDIATE');
@@ -250,34 +298,41 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     });
   }
 
-  function submitManual({ id, account, kind, cents, asset, network, address, reference, requireFullBalance = false }) {
+  function submitManual({ id, account, kind, cents, asset, network, address, reference, requireFullBalance = false, bonus }) {
     ensure(typeof id === 'string' && orderPattern.test(id), 'Invalid request ID.');
     ensure(kind === 'deposit' || kind === 'withdrawal', 'Invalid cash request.');
     ensure(Number.isSafeInteger(cents) && cents >= (kind === 'deposit' ? minDeposit : minWithdrawal), 'Amount is below the minimum.');
     ensure(typeof address === 'string' && validPaymentNetwork(asset, network) &&
       validDestination(network, address), 'Invalid asset, network or address.');
     const deposit = kind === 'deposit';
+    ensure(!bonus || deposit && Number.isSafeInteger(bonus.cents) && bonus.cents > 0 &&
+      Number.isSafeInteger(bonus.requiredCents) && bonus.requiredCents > 0, 'Invalid deposit offer.');
     const tx = deposit && typeof reference === 'string' ? transactionReference(network, reference) : null;
     ensure(!deposit || tx, 'Enter a valid transaction ID.');
     return atomic(() => {
       const funds = balance(account);
       const old = getManual.get(id);
       if (old) {
+        const savedBonus = getBonus.get(id);
         ensure(old.account === account && old.kind === kind && old.cents === cents && old.asset === asset &&
-          old.network === network && old.address === address && (!deposit || old.chain_key === tx.key), 'That request ID is already in use.');
+          old.network === network && old.address === address && (!deposit || old.chain_key === tx.key) &&
+          savedBonus?.cents === bonus?.cents && savedBonus?.required === bonus?.requiredCents, 'That request ID is already in use.');
         return old;
       }
       ensure(countManual.get(account, kind).total < 10, 'Finish existing requests before submitting another.');
       if (deposit) ensure(!pendingReference.get(account, tx.key) && !getSettledReference.get(tx.key) && !selectChainKey.get(tx.key), 'This transaction has already been submitted.');
       if (!deposit && requireFullBalance) ensure(funds.available === cents, 'Your available cash changed. Review the amount and submit again.');
+      const remaining = !deposit && bonusRemaining(account);
+      ensure(!remaining, remaining ? dollars(remaining) + ' in qualifying wagers remains before withdrawal.' : '');
       addManual.run(id, account, kind, cents, asset, network, address, tx?.reference ?? null, tx?.key ?? null, now());
+      if (bonus) addBonus.run(id, bonus.cents, bonus.requiredCents);
       const row = getManual.get(id);
       if (!deposit) post(row, 'reserve', -cents, cents, manualJournal);
       return row;
     });
   }
 
-  function decideManual({ id, actor, operation, reference }) {
+  function decideManual({ id, actor, operation, reference, treasury }) {
     ensure(typeof actor === 'string' && accountPattern.test(actor), 'Invalid cashier account.');
     return atomic(() => {
       const row = getManual.get(id);
@@ -293,6 +348,19 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       if (status === 'approved') {
         ensure(!getSettledReference.get(row.chain_key) && !selectChainKey.get(row.chain_key), 'This transaction has already been credited.');
         post(row, 'deposit', row.cents, 0, manualJournal);
+        const bonus = getBonus.get(id);
+        if (bonus) {
+          ensure(treasury && treasury !== row.account, 'Configure the payout reserve before approving a bonus.');
+          const funds = balance(row.account);
+          const reserve = balance(treasury);
+          const remaining = bonusRemaining(row.account) + bonus.required;
+          ensure(reserve.available >= bonus.cents, 'The reserve cannot cover this deposit bonus.');
+          ensure(Number.isSafeInteger(funds.available + bonus.cents) && Number.isSafeInteger(remaining), 'The bonus exceeds the wallet limit.');
+          writeBalance.run(treasury, reserve.available - bonus.cents, reserve.reserved);
+          writeBalance.run(row.account, funds.available + bonus.cents, funds.reserved);
+          writeTurnover.run(row.account, remaining);
+          markBonus.run(treasury, id);
+        }
       } else if (status === 'sent') {
         ensure(!getSettledReference.get(tx.key) && !selectChainKey.get(tx.key), 'This payout transaction is already recorded.');
         post(row, 'payout', 0, -row.cents, manualJournal);
@@ -304,7 +372,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     });
   }
 
-  function playInstant({ account, treasury, id, game, stake, maxPayout, signature, maxStake, dailyStake }, draw) {
+  function playInstant({ account, treasury, id, game, stake, maxPayout, signature, maxStake, dailyStake, multiplier }, draw) {
     ensure(account !== treasury, 'The game reserve account cannot place cash stakes.');
     ensure(typeof id === 'string' && orderPattern.test(id), 'A valid cash play ID is required.');
     ensure(['limbo', 'packs'].includes(game), 'Cash play is unavailable for this game.');
@@ -313,19 +381,14 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     ensure(typeof signature === 'string' && signature.length <= 1024, 'Invalid cash play settings.');
     return atomic(() => {
       const funds = balance(account);
-      const previous = getPlay.get(account, id);
+      const previous = getPlay.get(account, id) ?? getGameAction.get(account, id);
       if (previous) {
         ensure(previous.game === game && previous.signature === signature, 'This play ID was already used.');
         return { ...JSON.parse(previous.result), balanceCents: funds.available, replayed: true };
       }
       const reserve = balance(treasury);
-      ensure(maxStake == null || stake <= maxStake, 'The stake is above your account limit.');
       const date = now();
-      if (dailyStake != null) {
-        const start = Math.floor(date / 86400000) * 86400000;
-        const total = dailyPlays.all(account, start).reduce((sum, play) => sum + BigInt(play.stake), BigInt(stake));
-        ensure(total <= BigInt(dailyStake), 'This play would exceed your daily stake limit.');
-      }
+      checkStakeLimits(account, stake, maxStake, dailyStake, date);
       ensure(funds.available >= stake, 'Insufficient available cash.');
       const availableAfterStake = funds.available - stake;
       const treasuryAfterStake = reserve.available + stake;
@@ -338,14 +401,74 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       const playerAfter = availableAfterStake + payout;
       writeBalance.run(account, playerAfter, funds.reserved);
       writeBalance.run(treasury, treasuryAfterStake - payout, reserve.reserved);
+      advanceBonus(account, wagerCredit(game, stake, multiplier));
       addPlay.run(account, id, game, treasury, stake, payout, maxPayout, signature, JSON.stringify(result), date);
       return { ...result, balanceCents: playerAfter };
     });
   }
 
+  function advanceBonus(account, credit) {
+    const remaining = bonusRemaining(account);
+    if (remaining && credit) writeTurnover.run(account, Math.max(0, remaining - credit));
+  }
+
+  function checkStakeLimits(account, stake, maxStake, dailyStake, date) {
+    if (!stake) return;
+    ensure(maxStake == null || stake <= maxStake, 'The stake is above your account limit.');
+    if (dailyStake != null) {
+      const start = Math.floor(date / 86400000) * 86400000;
+      const total = dailyPlays.all(account, start, account, start).reduce((sum, play) => sum + BigInt(play.stake), BigInt(stake));
+      ensure(total <= BigInt(dailyStake), 'This play would exceed your daily stake limit.');
+    }
+  }
+
+  function playGame({ account, treasury, id, game, signature, maxStake, dailyStake }, quote, apply) {
+    ensure(account !== treasury, 'The game reserve account cannot place cash stakes.');
+    ensure(typeof id === 'string' && orderPattern.test(id), 'A valid cash play ID is required.');
+    ensure(['keno', 'mines', 'towers', 'blackjack', 'coinflip', 'upgrader', 'battle'].includes(game), 'Cash play is unavailable for this game.');
+    ensure(typeof signature === 'string' && signature.length <= 1024, 'Invalid cash play settings.');
+    return atomic(() => {
+      const funds = balance(account);
+      const previous = getGameAction.get(account, id) ?? getPlay.get(account, id);
+      if (previous) {
+        ensure(previous.game === game && previous.signature === signature, 'This play ID was already used.');
+        return { ...JSON.parse(previous.result), balanceCents: funds.available, replayed: true };
+      }
+      const saved = getGameState.get(account, game);
+      const held = saved?.liability ?? 0;
+      const reserveId = held ? saved.treasury : treasury;
+      ensure(reserveId !== account, 'The game reserve account cannot place cash stakes.');
+      const reserve = balance(reserveId);
+      const state = saved ? JSON.parse(saved.state) : {};
+      const { stake, maximum } = quote(state, held);
+      const date = now();
+      ensure(Number.isSafeInteger(stake) && stake >= 0 && Number.isSafeInteger(maximum) && maximum >= 0, 'Invalid stake or payout.');
+      checkStakeLimits(account, stake, maxStake, dailyStake, date);
+      ensure(funds.available >= stake, 'Insufficient available cash.');
+      const playerAfterStake = funds.available - stake;
+      const reserveWithHold = reserve.available + held + stake;
+      ensure(Number.isSafeInteger(reserveWithHold) && reserveWithHold >= maximum,
+        'The game reserve cannot cover the maximum payout for this stake.');
+      ensure(Number.isSafeInteger(playerAfterStake + maximum), 'The maximum payout would exceed the wallet limit.');
+      const { result, payout, liability = 0, remember = false, qualifying = 0 } =
+        apply(state, { stake, held, maximum, date, balance: funds.available });
+      ensure(Number.isSafeInteger(payout) && payout >= 0 && Number.isSafeInteger(liability) && liability >= 0 &&
+        payout + liability <= maximum, 'Invalid game settlement.');
+      ensure(remember || liability === 0, 'An active game must retain its payout reserve.');
+      const playerAfter = playerAfterStake + payout;
+      writeBalance.run(account, playerAfter, funds.reserved);
+      writeBalance.run(reserveId, reserveWithHold - payout - liability, reserve.reserved);
+      if (remember) writeGameState.run(account, game, reserveId, liability, JSON.stringify(state));
+      advanceBonus(account, qualifying);
+      writeGameAction.run(account, id, game, reserveId, stake, payout, signature, JSON.stringify(result), date);
+      return { ...result, balanceCents: playerAfter };
+    });
+  }
+
   return { issue, confirm, cancel, balance, order: id => selectOrder.get(id),
-    submitManual, decideManual, manualHistory: account => listManual.all(account),
-    pendingManual: () => manualQueue.all(), playInstant,
+    submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
+    gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
+    pendingManual: () => manualQueue.all(), playInstant, bonusRemaining,
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,
     })), close: () => db.close() };

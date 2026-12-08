@@ -1,17 +1,23 @@
-# Enable cash play on the existing Render service
+# ThunderDraw cash play on Render
 
-This update adds real-money Limbo and paid Mystery Box openings, including Borrow. Stakes and payouts use the cash Wallet. The deposit and withdrawal forms and manual cashier approvals work as before. Demo modes stay inside their respective games. Other games, Case Battles, and rewards do not accept cash stakes in this update. The new cash wagers do not contribute to race, rank, or reward progression yet.
+Apply this patch over the existing Cash Play project. It includes the restored Wallet popup. Extract the files into the project root with the existing folder structure, commit them, and deploy the updated branch to the current Render service.
 
-1. Extract this ZIP into the current ThunderDraw project root, over the Cash Wallet and Game Demos update. Commit and push the files to the branch connected to the existing Render service.
-2. Use a dedicated ThunderDraw account as the game reserve. Fund it with operator funds through the existing cashier and copy its full 64-character Account ID from **Account → Security**. The public cashier settings, payment addresses, and disk path stay as configured.
-3. In the existing service under **Environment**, set the reserve variable below and deploy the updated commit. An existing `THUNDERDRAW_CASH_PLAY_ENABLED=1` works, and you can leave that variable unset. Keep the mounted disk and its current data directory.
+## Cash play and demo modes
 
-| Variable | Value |
-| --- | --- |
-| `THUNDERDRAW_CASH_TREASURY_ID` | The reserve account's full Account ID |
+- Cash play uses the same cash Wallet for Limbo, Mines, Towers, Keno, Blackjack, Coinflip, Item Upgrader, paid Mystery Boxes, and standard Case Battles against bots. Paid packs and cash Case Battles still support Borrow. Coinflip respects the existing `THUNDERDRAW_COINFLIP` setting.
+- Existing game demos keep their own balances or free preview controls. New cash Wallets start at zero. Legacy practice credit stays outside the cash ledger.
+- Sponsored battles, tips, reward claims, and race or rank qualification are outside this release. Cash game results use the existing game engines with standard odds for all players.
 
-4. Once the deploy is live, open `/healthz`. Both `paymentsEnabled` and `cashPlayEnabled` should be `true`. An empty reserve leaves cash mode available. Individual bets that the reserve cannot cover are declined before charging the player. An approved reserve deposit becomes available immediately. If the cashier or reserve account is missing, the Render startup log identifies the issue.
+## Existing Render service
 
-The reserve account cannot wager or request a withdrawal while cash play is active. A stake that exceeds the available reserve's ability to cover its maximum payout is rejected before the draw and before a debit. If you need to pause cash games, set `THUNDERDRAW_CASH_PLAY_ENABLED=0` and deploy. The cashier can continue processing deposits and withdrawals.
+Keep the configured cashier, deposit addresses, admin accounts, and persistent disk. Set `THUNDERDRAW_CASH_TREASURY_ID` to the full Account ID of the existing reserve account. The single reserve covers all players. You can copy the ID from Account → Security. A previously configured `THUNDERDRAW_CASH_PLAY_ENABLED=1` still works; the reserve ID also enables cash play when that flag is unset.
 
-`npm test` exercises the Render-style HTTP routes and cash ledger with disposable accounts and balances. It sends no funds.
+Check `/healthz` after deploying. Both `paymentsEnabled` and `cashPlayEnabled` should be `true`. The startup log identifies a missing or invalid reserve setting. A wager whose maximum payout exceeds the reserve is declined before charging the player. Cash for active rounds is reserved until the round finishes. Fund the reserve through the existing cashier with operating funds.
+
+## Deposit bonus
+
+The original standard and VIP deposit offer tiers appear in the Wallet. The cashier's approval credits the deposit and funds the selected bonus from the reserve in the same transaction. The Withdraw tab shows any qualifying wagers left before withdrawal. Existing approved deposits are unaffected.
+
+## Tests
+
+Run `npm test`. The hosted test exercises all cash games, demo isolation, deposit bonus approval, withdrawal requirements, and cash conservation with disposable accounts. It sends no funds.

@@ -78,8 +78,8 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     if (seatCount(format) !== num) throw Error('Seat count does not match the selected format.');
     return quote(config, parseBorrow(params.get('borrow')));
   }
-  function create(setup, ownerId, audience, demoOnly = false) {
-    return save({ ...fromSetup(setup, ownerId, audience), ...(demoOnly && { demoOnly: true }) });
+  function create(setup, ownerId, audience, demoOnly = false, cashPlay = false) {
+    return save({ ...fromSetup(setup, ownerId, audience), ...(demoOnly && { demoOnly: true }), ...(cashPlay && { cashPlay: true }) });
   }
   function fromSetup(setup, ownerId, audience = 'public', id, sponsorship) {
     const room = prepareRoom(setup.settings, setup.lineup.map(item => item.name), ownerId, undefined, id, setup.borrow);
@@ -107,9 +107,9 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const filled = { ...room, bots: [...bots, seat].sort((a, b) => a - b) };
     return filled.bots.length === seatCount(room.config.format) - 1 ? start(filled, settle, clientSeed, undefined, divisorForSeat) : save(filled);
   }
-  function recreate(room, ownerId, demoOnly = false) {
+  function recreate(room, ownerId, demoOnly = false, cashPlay = false) {
     return save({ ...prepareRoom(room.config, room.lineup, ownerId, undefined, undefined, ownerId && !demoOnly ? room.borrow ?? 0 : 0),
-      audience: room.audience ?? 'public', ...(demoOnly && { demoOnly: true }) });
+      audience: room.audience ?? 'public', ...(demoOnly && { demoOnly: true }), ...(cashPlay && { cashPlay: true }) });
   }
   function view(room) {
     const art = Object.fromEntries([...new Set(room.config.ids)].map(id => {
@@ -124,5 +124,11 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
       fairness: room.result?.fairness ?? fairness.publicProof(fairnessTicket, false) };
   }
   const entryCost = room => room.config.ids.reduce((total, id) => total + packPrice(room, id), 0);
-  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,quote,matchesQuote,accept,list:()=>rooms};
+  function maximumPayout(room) {
+    const maxPool = room.config.ids.reduce((total, id) => total + packs.get(id).drops
+      .reduce((highest, drop) => drop.weight > 0 ? Math.max(highest, drop.cents) : highest, 0), 0);
+    const winners = room.config.mode === 'Share' ? seatCount(room.config.format) : formats[room.config.format][0];
+    return Math.ceil(maxPool * seatCount(room.config.format) / winners);
+  }
+  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,maximumPayout,quote,matchesQuote,accept,list:()=>rooms};
 };

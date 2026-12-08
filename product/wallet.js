@@ -145,11 +145,14 @@
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.message || 'Could not submit the request.');
-        status.textContent = deposit ? 'Deposit submitted for review.' : 'Withdrawal requested.';
+        status.textContent = !deposit ? 'Withdrawal requested.' : result.bonus
+          ? 'Deposit submitted. Your $' + format.format(result.bonus.cents / 100) + ' bonus will credit on approval.'
+          : 'Deposit submitted for review.';
         if (deposit) {
           form.elements.id.value = crypto.randomUUID();
           form.elements.reference.value = '';
           form.elements.amount.value = '';
+          if (form.hasAttribute('data-bonus-tiers')) markDepositOffer(form);
         } else {
           form.hidden = true;
           window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: result.available }));
@@ -159,7 +162,7 @@
         status.setAttribute('data-error', '');
         status.textContent = error.message || 'Could not submit the request.';
       } finally {
-        button.disabled = form.hidden;
+        button.disabled = false;
       }
       return;
     }
@@ -222,6 +225,18 @@
       const wallet = await response.json();
       if (current !== update) return;
       markBalance(wallet.cashBalanceCents);
+      if (Number.isSafeInteger(wallet.reservedCents)) {
+        const required = wallet.bonusRemaining || 0;
+        for (const field of document.querySelectorAll('[data-wallet-reserved]')) field.textContent = format.format(wallet.reservedCents / 100);
+        for (const progress of document.querySelectorAll('[data-wallet-bonus-progress]')) {
+          progress.hidden = !required;
+          progress.textContent = required ? '$' + format.format(required / 100) + ' in qualifying wagers left before withdrawal.' : '';
+        }
+        for (const form of document.querySelectorAll('[data-manual-wallet-form="withdraw"]')) {
+          form.elements.balance.value = wallet.cashBalanceCents;
+          form.hidden = Boolean(required || wallet.cashBalanceCents < Number(form.dataset.minimumWithdrawal));
+        }
+      }
       markAffiliateBalance(wallet.affiliateWithdrawableCents);
       markCashWithdrawal(wallet.cashBalanceCents, wallet.withdrawal);
       for (const [attribute, value] of [['data-playable-balance', wallet.balanceCents], ['data-credit-balance', wallet.creditCents]]) {

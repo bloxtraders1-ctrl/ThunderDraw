@@ -182,6 +182,35 @@ async function ledger() {
     assert.throws(() => book.playInstant({ ...play, signature: 'different' }, shouldNotDraw), /already used/);
     assert.equal(book.balance(other).available, 3900);
     assert.equal(book.gameHistory(account, 'limbo').length, 1);
+
+    const open = { ...play, id: randomUUID(), game: 'blackjack', signature: 'private fixture' };
+    const launched = book.playGame(open, () => ({ stake: 100, maximum: 700 }), state => {
+      state.round = { privateCards: [9, 10] };
+      return { result: { active: true }, payout: 0, liability: 700, remember: true };
+    });
+    assert.equal(launched.balanceCents, 1500);
+    assert.equal(book.balance(other).available, 3300);
+    assert.throws(() => book.playInstant({ ...play, id: randomUUID(), maxPayout: 3401 }, shouldNotDraw), /maximum payout/);
+    book.close();
+    book = openCashLedger(dbPath, { now });
+    assert.deepEqual(book.gameState(account, 'blackjack'), { round: { privateCards: [9, 10] } });
+    assert.equal(book.playGame(open, shouldNotDraw, shouldNotDraw).replayed, true);
+    const finish = { ...open, id: randomUUID(), signature: 'finish fixture' };
+    const settled = book.playGame(finish, (_, held) => {
+      assert.equal(held, 700);
+      return { stake: 0, maximum: held };
+    }, state => {
+      delete state.round;
+      return { result: { active: false }, payout: 194, remember: true };
+    });
+    assert.equal(settled.balanceCents, 1694);
+    assert.equal(book.balance(other).available, 3806);
+    const bonusId = randomUUID();
+    book.submitManual({ id: bonusId, account, kind: 'deposit', asset: 'USDC', network: 'Ethereum (ERC20)',
+      address: ethDestination, reference: '0x' + '4'.repeat(64), cents: 1000, bonus: { cents: 100, requiredCents: 2000 } });
+    assert.throws(() => book.decideManual({ id: bonusId, actor: other, operation: 'approve', treasury: operator }), /cannot cover/);
+    assert.equal(book.balance(account).available, 1694, 'failed bonus approval must not post the deposit');
+    assert.equal(book.manualHistory(account)[0].status, 'pending');
   } finally {
     book.close();
     fs.rmSync(directory, { recursive: true, force: true });

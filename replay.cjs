@@ -79,6 +79,7 @@ const fairness = require('./fairness.cjs');
 const { createLiveChat, chatAccess, trackChatWager } = require('./live-chat.cjs');
 const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('./chat-players.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
+const cashGames = require('./cash-games.cjs');
 const enrolments = new Map();
 const dataDirectory = runtimePath || __dirname;
 let cashLedgerModule;
@@ -91,7 +92,8 @@ function cashPlayProblem() {
   return '';
 }
 const cashPlayReady = () => cashPlayRequested && !cashPlayProblem();
-const cashGameEnabled = game => (game === 'limbo' || game === 'packs') && cashPlayReady();
+const cashGameEnabled = game => (Object.hasOwn(houseGames.titles, game) ||
+  ['packs', 'battle', 'upgrader'].includes(game) || (game === 'coinflip' && coinflipEnabled)) && cashPlayReady();
 const accountsDirectory = path.join(dataDirectory, '.td-accounts');
 const profiles = createAccounts(accountsDirectory);
 const googleAuth = require('./google-auth.cjs').createGoogleAuth(profiles, (request, account) => {
@@ -185,7 +187,7 @@ const monthly20000Restored = raceWindow(initializeClock(path.join(accountsDirect
 const raceConfig = period => period === 'monthly'
   ? { epoch: monthlyRaceEpoch, monthly: true, revisedPeriod: monthly10000Start, monthlyRestoredPeriod: monthly20000Restored }
   : { epoch: raceEpoch, formatWeek: raceFormatWeek, bonusWeek: raceBonusWeek, raisedWeek, revisedPeriod: weekly2500Start };
-const upgraderEnabled = false;
+const upgraderEnabled = () => hostedDemoOnly && cashGameEnabled('upgrader');
 const rewardsEpoch = initializeClock(rewardsClockFile);
 const rewardPacks = rewardPackLadder(catalog).map(withFreePackOdds);
 const openRequestId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -215,6 +217,23 @@ function cashRoundState(accountId) {
   const results = cashLedger.gameHistory(accountId, 'limbo');
   const history = results.map(result => ({ ...result.round, date: result.date }));
   return { balanceCents, cashBalanceCents: balanceCents, round: history[0] ?? null, history, fairness: results[0]?.fairness ?? null };
+}
+
+function cashWalletFields(accountId) {
+  const balanceCents = accountId ? cashLedger?.balance(accountId).available ?? 0 : 0;
+  return { balanceCents, cashBalanceCents: balanceCents };
+}
+
+function cashWalletOptions(account) {
+  const reserve = cashPlayRequested && account.id === cashTreasuryId;
+  return { reserve, bonusAvailable: !reserve && cashPlayReady(),
+    bonusRemaining: cashLedger?.bonusRemaining(account.id) ?? 0 };
+}
+
+function cashAction(account, wallet, game, id, settings) {
+  const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
+  return { account: account.id, treasury: cashTreasuryId, id, game,
+    signature: JSON.stringify(settings), maxStake, dailyStake };
 }
 
 function profileWallet(wallet, account) {
@@ -376,6 +395,23 @@ function settleBattleWallet(walletPath, room, stake, roll, account) {
     (wallet.battleSettlements ??= {})[roomId] = settlement;
     return settlement;
   });
+}
+
+function settleCashBattle(wallet, room, stake, roll, account) {
+  const borrow = room.borrow ?? 0;
+  const terms = cashTerms(stake, localBattles.maximumPayout(room), borrow);
+  const options = cashAction(account, wallet, 'battle', room.id, { id: room.id, borrow });
+  try {
+    return cashLedger.playGame(options, () => ({ stake: terms.stake, maximum: terms.payout }), () => {
+      const settlement = roll();
+      const borrowing = cashTerms(stake, settlement.result.payouts[0], borrow);
+      return { result: { ...settlement, ...(borrow && { borrowing }) }, payout: borrowing.payout,
+        qualifying: wagering.wagerCredit('battles', terms.stake) };
+    });
+  } catch (error) {
+    if (error instanceof cashLedgerModule.CashLedgerError) return { status: 409, error: error.message };
+    throw error;
+  }
 }
 
 function settleSharedBattle(walletPath, room, stake, roll, account) {
@@ -784,6 +820,7 @@ function roomView(room, account) {
     view.funding = room.funding;
     view.commissionPaid = room.commissionPaid;
   }
+  if (hostedDemoOnly && room.cashPlay && isPlayer && room.result) Object.assign(view, cashWalletFields(account.id));
   view.avatars = Array.from({ length: view.seatGroups.reduce((sum, size) => sum + size, 0) }, (_, seat) => battleAvatar(seat));
   for (const pack of Object.values(view.art)) {
     const saved = pack.reel.filter(item => records['GET ' + item.image + ' page ' + emptyBody]);
@@ -979,7 +1016,8 @@ const homePaymentCopy = [
 ];
 
 function battleCreateAssets(account) {
-  const policy = account ? sponsorPolicy(account, readLocalWallet(accountWalletPath(account.id))) : { max: 100 };
+  const policy = hostedDemoOnly ? { max: 0 } :
+    account ? sponsorPolicy(account, readLocalWallet(accountWalletPath(account.id))) : { max: 100 };
   const settings = JSON.stringify({ ...policy, player: account?.privateProfile ? 'Private player' : account?.name ?? '' }).replace(/</g, '\\u003c');
   return '<link rel="stylesheet" href="/_local/battle-create.css"><script id="td-create-settings" type="application/json">' +
     settings + '</script><script src="/_local/battle-create.js"></script>';
@@ -1007,7 +1045,6 @@ function documentPage(title, body, attributes = '', assets = '') {
 }
 
 const originalsLinks = [
-  ...(upgraderEnabled ? [['/en/item-upgrader', 'Item Upgrader', navIcons.upgrade]] : []),
   ...(coinflipEnabled ? [['/en/coinflip', 'Coinflip', navIcons.coinflip]] : []),
   ...Object.entries(houseGames.titles).map(([kind, title]) => ['/en/' + kind, title, navIcons[kind]]),
 ];
@@ -1027,9 +1064,9 @@ function siteHeader(route, account, query) {
   return `<header class="td-site-header"><div class="td-site-bar">
     <a class="td-site-brand" href="/en" aria-label="ThunderDraw home"${route === '/en' ? ' aria-current="page"' : ''}><img src="/_local/logo.webp" width="145" height="36" alt="ThunderDraw"></a>
     <nav class="td-site-nav" aria-label="Main navigation">${links.map(navLink).join('')}
-      <details class="td-site-more td-originals"${originalsLinks.some(([href]) => isCurrent(href)) ? ' data-current' : ''}>
+      <details class="td-site-more td-originals"${originalsLinks.some(([href]) => isCurrent(href)) || isCurrent('/en/item-upgrader') ? ' data-current' : ''}>
         <summary>${navIcons.originals}<span>Originals</span></summary>
-        <div>${originalsLinks.map(navLink).join('')}</div>
+        <div>${originalsLinks.map(navLink).join('')}${upgraderEnabled() ? navLink(['/en/item-upgrader', 'Item Upgrader', navIcons.upgrade]) : ''}</div>
       </details>
       ${extras.map(navLink).join('')}
     </nav><div class="td-site-actions">
@@ -1040,7 +1077,7 @@ function siteHeader(route, account, query) {
       </button>
       ${account ? hostedDemoOnly
         ? cashWalletHeader(cashLedger?.balance(account.id), cashLedger ? activeDepositAddresses(depositSettings()) : {},
-          wallet, cashPlayRequested && account.id === cashTreasuryId)
+          wallet, cashWalletOptions(account))
         : walletPages.headerDeposit(wallet, activeDepositAddresses(depositSettings())) : ''}
       ${accountPages.headerAccount(account, route, googleAuth.configured, isAdmin(account, profiles.list) ? adminRoute : '',
         wallet && accountRole(wallet) === 'streamer', {
@@ -1163,7 +1200,9 @@ const server = http.createServer(async (req,res) => {
     res.writeHead(status, {'Content-Type':type,'Content-Security-Policy':policy,'Cache-Control':'no-store','Referrer-Policy':'same-origin'});
     if (type.startsWith('text/html')) {
       let html=String(data);
-      if (hostedDemoOnly && !(route === '/en/limbo' && cashGameEnabled('limbo'))) {
+      const gamePage = route?.match(/^\/en\/([a-z-]+)$/)?.[1];
+      const cashOriginal = gamePage === 'item-upgrader' ? 'upgrader' : gamePage;
+      if (hostedDemoOnly && !cashGameEnabled(cashOriginal)) {
         html = html.replace(/<html\b/i, '$& data-td-demo-only');
       }
       html = html.replace(/<head\b[^>]*>/i, '$&<link rel="stylesheet" href="/_local/staging.css">');
@@ -1248,7 +1287,7 @@ const server = http.createServer(async (req,res) => {
     let routeName;
     try { routeName = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); }
     catch { return send(400, 'text/plain', 'Invalid path.'); }
-    if (!upgraderEnabled && /(?:^|\/)(?:item-upgrader|upgrader|upgrade)(?:\.html|\.css)?(?:\/|$)/i.test(routeName)) {
+    if (!upgraderEnabled() && /(?:^|\/)(?:item-upgrader|upgrader|upgrade)(?:\.html|\.css)?(?:\/|$)/i.test(routeName)) {
       return send(404, 'text/plain; charset=utf-8', 'Page not found.');
     }
     const adminMatch = /^\/(?:en\/+)?noope-admin(\/action)?\/*$/i.exec(route);
@@ -1296,7 +1335,7 @@ const server = http.createServer(async (req,res) => {
         let result;
         try {
           result = cashLedger.decideManual({ id: fields.get('record'), actor: requester.id,
-            operation: operation.slice(5), reference: fields.get('reference') });
+            operation: operation.slice(5), reference: fields.get('reference'), treasury: !cashPlayProblem() ? cashTreasuryId : undefined });
         } catch (error) {
           if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
           return req.headers.accept === 'application/json'
@@ -1562,7 +1601,7 @@ const server = http.createServer(async (req,res) => {
           tables: Object.keys(boardOdds.keno.risks).map(risk => ({ risk, payouts:
             Array.from({ length: boardOdds.keno.maxPicks }, (_, i) => boardOdds.kenoTable(risk, i + 1)) })) },
         coinflip: { ...coinflip.settings, demoDivisor: 1 },
-        upgrader: { available: upgraderEnabled, maxChance: upgradeMaxChance, demoDivisor: 1 }
+        upgrader: { available: upgraderEnabled(), maxChance: upgradeMaxChance, demoDivisor: 1 }
       };
       if (!Object.hasOwn(rules, game)) return send(404, 'application/json', '{"message":"Game rules not found."}');
       return json(rules[game]);
@@ -1874,12 +1913,12 @@ const server = http.createServer(async (req,res) => {
       const addresses = cashLedger ? activeDepositAddresses(depositSettings()) : {};
       const deposit = route === '/auth/deposit';
       const tab = manualCashWrite ? (deposit ? 'deposit' : 'withdraw') : url.searchParams.get('tab');
-      const reserve = cashPlayRequested && account.id === cashTreasuryId;
+      const walletOptions = cashWalletOptions(account);
       const renderCashWallet = (status, notice, error) => {
         route = '/en/wallet';
         return send(status, 'text/html; charset=utf-8', documentPage('Cash wallet', cashWalletPage(
           cashLedger?.balance(account.id),
-          cashLedger?.manualHistory(account.id) ?? [], addresses, wallet, notice, error, tab, reserve)));
+          cashLedger?.manualHistory(account.id) ?? [], addresses, wallet, notice, error, tab, walletOptions)));
       };
       if (!manualCashWrite) return renderCashWallet(200, url.searchParams.get('status'));
       if (req.headers.origin !== local) return send(403, 'application/json', '{"message":"Open ThunderDraw to use your cash wallet."}');
@@ -1889,11 +1928,12 @@ const server = http.createServer(async (req,res) => {
       const hold = accountHold(wallet);
       if (hold) return reject(hold.status, hold.error);
       if (!cashLedger) return reject(403, 'Cash wallet is currently unavailable.');
-      if (!deposit && reserve) {
+      if (!deposit && walletOptions.reserve) {
         return reject(403, 'This balance is reserved for game payouts.');
       }
       let fields;
       let result;
+      let bonus;
       try {
         fields = await credentialFields(req);
         const [asset, network] = deposit
@@ -1905,9 +1945,17 @@ const server = http.createServer(async (req,res) => {
             security.withdrawalCheck(current, fields.get('transactionPassword'), fields.get('otp')) || {});
           if (verification.error) return reject(verification.status || 409, verification.error);
         }
+        const cents = deposit ? parseDollars(fields.get('amount')) : Number(fields.get('balance'));
+        const depositType = deposit ? fields.get('depositType') ?? 'standard' : 'standard';
+        if (!['standard', 'bonus'].includes(depositType)) return reject(400, 'Choose a deposit option.');
+        if (depositType === 'bonus') {
+          if (!walletOptions.bonusAvailable) return reject(409, 'The deposit bonus is currently unavailable.');
+          bonus = require('./deposit-offer.cjs').quoteOffer(cents, vip.isVip(wallet));
+          if (!bonus) return reject(400, 'The amount is below the deposit bonus minimum.');
+        }
         result = cashLedger.submitManual({
           id: fields.get('id'), account: account.id, kind: deposit ? 'deposit' : 'withdrawal', asset, network,
-          cents: deposit ? parseDollars(fields.get('amount')) : Number(fields.get('balance')),
+          cents, bonus,
           address: deposit ? receiving : (fields.get('address') || '').trim(), reference: fields.get('reference'),
           requireFullBalance: !deposit,
         });
@@ -1916,7 +1964,7 @@ const server = http.createServer(async (req,res) => {
         if (error instanceof AccountError) return reject(error.status, error.message);
         throw error;
       }
-      return wantsJSON ? json({ id: result.id, status: result.status, ...(!deposit && cashLedger.balance(account.id)) }) :
+      return wantsJSON ? json({ id: result.id, status: result.status, ...(bonus && { bonus }), ...(!deposit && cashLedger.balance(account.id)) }) :
         redirectTo(res, deposit ? '/en/wallet?status=submitted' : '/en/wallet?tab=withdraw&status=requested');
     }
     if (accountRoutes.has(route) && req.method === 'GET') {
@@ -2153,7 +2201,11 @@ const server = http.createServer(async (req,res) => {
         return { ...houseGames.gameState(wallet, houseGame), ...(!demo && playWallet(wallet)),
           fairness: fairness.publicProof(game?.fairness, game?.round?.status !== 'active') };
       };
-      if (req.method === 'GET') return json(cash ? cashRoundState(account.id) : response(demo ? readDemo() : readLocalWallet(walletPath)));
+      if (req.method === 'GET') {
+        if (!cash) return json(response(demo ? readDemo() : readLocalWallet(walletPath)));
+        return json(houseGame === 'limbo' ? cashRoundState(account.id) :
+          cashGames.houseView(cashLedger.gameState(account.id, houseGame), houseGame, cashWalletFields(account.id).balanceCents));
+      }
       if (req.method !== 'POST') return reject(405, 'Method not allowed.');
       if (req.headers.origin !== local) return reject(403, 'Open the game on ThunderDraw first.');
       const hold = demo && account && accountHold(readLocalWallet(walletPath));
@@ -2169,12 +2221,15 @@ const server = http.createServer(async (req,res) => {
       if (cash) {
         const wallet = readLocalWallet(walletPath);
         const restriction = accountHold(wallet);
-        if (restriction) return reject(restriction.status, restriction.error);
-        const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
+        const options = cashAction(account, wallet, houseGame, play.id, play);
         try {
+          if (houseGame !== 'limbo') {
+            const result = cashGames.playHouse(cashLedger, options, play, cashRng, restriction);
+            return json({ ...result, cashBalanceCents: result.balanceCents });
+          }
+          if (restriction) return reject(restriction.status, restriction.error);
           const result = cashLedger.playInstant({
-            account: account.id, treasury: cashTreasuryId, id: play.id, game: 'limbo',
-            signature: JSON.stringify(play), stake: play.stake, maxStake, dailyStake,
+            ...options, stake: play.stake, multiplier: play.target,
             maxPayout: houseGames.limbo.payout(play.stake, play.target),
           }, () => {
             const rng = cashRng('limbo');
@@ -2217,7 +2272,9 @@ const server = http.createServer(async (req,res) => {
       if (hostedDemoOnly) {
         if (!cashLedger) return send(503, 'application/json', '{"message":"Cash wallet is unavailable."}');
         const funds = cashLedger.balance(account.id);
-        return json({ balanceCents: funds.available, cashBalanceCents: funds.available, reservedCents: funds.reserved });
+        const bonusRemaining = cashLedger.bonusRemaining(account.id);
+        return json({ balanceCents: funds.available, cashBalanceCents: funds.available, reservedCents: funds.reserved,
+          ...(bonusRemaining && { bonusRemaining }) });
       }
       const wallet = readLocalWallet(walletPath);
       return json({ ...playWallet(wallet), affiliateWithdrawableCents: affiliateWithdrawalBalance(wallet),
@@ -2229,6 +2286,7 @@ const server = http.createServer(async (req,res) => {
         if (!houseGames.validId.test(session)) return send(400, 'application/json', JSON.stringify({ message: 'Choose a valid demo session.' }));
         return json({ balanceCents: demoUpgrades.get(demoSessionKey(account, session))?.balanceCents ?? houseGames.demoBalance });
       }
+      if (hostedDemoOnly) return json({ ...cashWalletFields(account?.id), demoStartingBalanceCents: houseGames.demoBalance });
       const wallet = readLocalWallet(walletPath);
       return json({ ...playWallet(wallet), affiliateWithdrawableCents: account ? affiliateWithdrawalBalance(wallet) : 0,
         ...(account ? { withdrawal: mainWithdrawalStatus(wallet) } : {}),
@@ -2240,7 +2298,9 @@ const server = http.createServer(async (req,res) => {
         if (!houseGames.validId.test(session)) return send(400, 'application/json', JSON.stringify({ message: 'Choose a valid demo session.' }));
         return json(coinflip.state(demoCoinflips.get(demoSessionKey(account, session)) ?? newDemoWallet()));
       }
-      const wallet = hostedDemoOnly ? { balanceCents: 0 } : readLocalWallet(walletPath);
+      if (hostedDemoOnly) return json(cashGames.coinView(
+        account && cashLedger ? cashLedger.gameState(account.id, 'coinflip') : {}, cashWalletFields(account?.id).balanceCents));
+      const wallet = readLocalWallet(walletPath);
       return json({ ...coinflip.state(wallet), ...playWallet(wallet), demoStartingBalanceCents: houseGames.demoBalance });
     }
     if (route === '/_local/pack-textures.json') {
@@ -2476,11 +2536,17 @@ const server = http.createServer(async (req,res) => {
         if (hold && (recreate || !wallet.battleSettlements?.[room.id])) {
           return send(hold.status, 'application/json', JSON.stringify({ message: hold.error }));
         }
-        if (recreate) return json({ id: localBattles.recreate(room, account?.id, hostedDemoOnly).id });
-        if (hostedDemoOnly && room.ownerId && !room.demoOnly && !room.result) {
-          return send(403, 'application/json', '{"message":"Recreate this battle to play it as a demo."}');
+        const cashAvailable = Boolean(account && cashGameEnabled('battle'));
+        if (recreate) {
+          const cashRoom = cashAvailable && Boolean(room.cashPlay);
+          return json({ id: localBattles.recreate(room, account?.id, hostedDemoOnly && !cashRoom, cashRoom).id });
         }
-        const settle = room.ownerId && !room.demoOnly ? (stake, roll) => settleBattleWallet(walletPath, room, stake, roll, account) : null;
+        if (hostedDemoOnly && room.ownerId && !room.demoOnly && !room.result && (!room.cashPlay || !cashAvailable)) {
+          return send(403, 'application/json', JSON.stringify({ message: room.cashPlay ? cashPlayMessage : 'Create a new room to play this battle with cash.' }));
+        }
+        const settle = !room.ownerId || room.demoOnly ? null : room.cashPlay
+          ? (stake, roll) => settleCashBattle(wallet, room, stake, roll, account)
+          : (stake, roll) => settleBattleWallet(walletPath, room, stake, roll, account);
         let next;
         const clientSeed = fairness.requestedSeed(req);
         if (localApi[2] === undefined) {
@@ -2547,7 +2613,9 @@ const server = http.createServer(async (req,res) => {
         (action === 'start' ? step !== 0 || id !== roundId : step < 1)) {
         return send(400,'application/json',JSON.stringify({ message: 'Choose a side and a valid stake.' }));
       }
-      if (hostedDemoOnly && mode !== 'demo') return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
+      if (hostedDemoOnly && mode === 'balance' && !cashGameEnabled('coinflip')) {
+        return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
+      }
       const play = { id, roundId, side, mode, action, stake, step };
       const conflict = result => send(result.status || 409,'application/json',JSON.stringify({ message: result.error }));
       if (mode === 'demo') {
@@ -2573,6 +2641,18 @@ const server = http.createServer(async (req,res) => {
         rememberDemo(demoCoinflips, demoKey, demo);
         if (session || hostedDemoOnly) return json(result);
         return json({ ...coinflip.state(wallet), ...playWallet(wallet), demoActive: result.active, round: result.round });
+      }
+      if (hostedDemoOnly) {
+        if (!account) return conflict({ status: 401, error: 'Sign in to play with your balance.' });
+        const wallet = readLocalWallet(walletPath);
+        try {
+          const result = cashGames.playCoin(cashLedger, cashAction(account, wallet, 'coinflip', id, play),
+            play, cashRng, accountHold(wallet));
+          return json({ ...result, cashBalanceCents: result.balanceCents });
+        } catch (error) {
+          if (error instanceof cashLedgerModule.CashLedgerError) return conflict({ error: error.message });
+          throw error;
+        }
       }
       const result = updateLocalWallet(walletPath, wallet => {
         const now = Date.now();
@@ -2626,7 +2706,6 @@ const server = http.createServer(async (req,res) => {
       const target = upgradeItems.get(fields.get('target'));
       const stake = Number(fields.get('stake'));
       const mode = fields.get('mode');
-      if (hostedDemoOnly && mode !== 'demo') return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
       if (mode !== 'balance' && mode !== 'demo') {
         return send(400,'application/json',JSON.stringify({ message: 'Select a balance upgrade or a demo spin.' }));
       }
@@ -2658,6 +2737,24 @@ const server = http.createServer(async (req,res) => {
       }
       const { rollRange } = terms;
       const { winningTickets } = terms;
+      if (hostedDemoOnly && mode === 'balance') {
+        if (!account) return send(401, 'application/json', '{"message":"Sign in to play with your balance."}');
+        if (hold) return send(hold.status, 'application/json', JSON.stringify({ message: hold.error }));
+        try {
+          const options = cashAction(account, wallet, 'upgrader', id, { target: target.id, stake });
+          const result = cashLedger.playGame(options, () => ({ stake, maximum: target.cents }), () => {
+            const rng = cashRng('upgrader');
+            const ticket = rng.integer(rollRange);
+            const won = ticket < winningTickets;
+            return { payout: won ? target.cents : 0, result: { target, ticket, rollRange, winningTickets, won, fairness: rng.proof() },
+              qualifying: wagering.wagerCredit('upgrader', stake, Math.floor(target.cents * 100 / stake)) };
+          });
+          return json({ ...result, cashBalanceCents: result.balanceCents });
+        } catch (error) {
+          if (error instanceof cashLedgerModule.CashLedgerError) return send(409, 'application/json', JSON.stringify({ message: error.message }));
+          throw error;
+        }
+      }
       const rng = fairRng('upgrader');
       const ticket = rng.integer(rollRange);
       const won = ticket < winningTickets;
@@ -2682,11 +2779,13 @@ const server = http.createServer(async (req,res) => {
         const percent = fields.get('sponsor') ?? '0';
         if (!/^(?:0|[1-9][0-9]?|100)$/.test(percent)) throw Error('Choose a funding share from 0% to 100%.');
         const setup = localBattles.draft(fields, req.headers['x-local-battle-mode']);
-        if (hostedDemoOnly && (Number(percent) || setup.borrow)) throw Error('Funding and Borrow are unavailable for demo battles.');
+        const cashRoom = Boolean(creator && cashGameEnabled('battle') && fields.get('playMode') !== 'demo');
+        if (hostedDemoOnly && Number(percent)) throw Error('Funded battle sponsorship is unavailable.');
+        if (hostedDemoOnly && !cashRoom && setup.borrow) throw Error('Borrow is available for cash battles.');
         if (Number(percent) && setup.borrow) throw Error('Choose funding or Borrow for this battle.');
         if (!creator && (audience !== 'public' || setup.borrow || Number(percent))) throw Error('Sign in to use these battle settings.');
         const room = Number(percent) ? sponsoredRoom(creator, setup, audience, Number(percent), fields.get('requestId'))
-          : localBattles.create(setup, creator?.id, audience, hostedDemoOnly);
+          : localBattles.create(setup, creator?.id, audience, hostedDemoOnly && !cashRoom, cashRoom);
         if (room.error) return send(room.status, 'application/json', JSON.stringify({ code: room.status, message: room.error }));
         res.setHeader('X-Local-Battle-Location','/en/case-battles/' + room.id);
         return json({code:100000,message:'OK',data:{uuid:room.id}});
@@ -2910,7 +3009,7 @@ if (manualCashEnabled) {
 
 if (cashPlayRequested) {
   const problem = cashPlayProblem();
-  console[problem ? 'error' : 'log'](problem ? 'Cash play disabled: ' + problem : 'Cash play enabled for Limbo and Mystery Boxes.');
+  console[problem ? 'error' : 'log'](problem ? 'Cash play disabled: ' + problem : 'Cash play enabled.');
 }
 
 server.listen(preferredPort, host);

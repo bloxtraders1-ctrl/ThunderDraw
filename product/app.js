@@ -274,7 +274,7 @@ async function upgrader() {
   let balanceCents = wallet.balanceCents;
   let selected, page = 0, busy = false, pointerAngle = 0;
   let demo = false;
-  let demoSession, demoBalanceCents, demoAttempt;
+  let demoSession, demoBalanceCents, demoAttempt, cashAttempt;
   let clockwise = readSaved('upgrade-clockwise', true) !== false;
   let turbo = readSaved('upgrade-turbo', false) === true;
   const pageSize = 16;
@@ -475,7 +475,12 @@ async function upgrader() {
     message.textContent = useBalance ? 'Upgrading…' : 'Spinning demo…';
     try {
       const fields = new URLSearchParams({ target: selected.id, stake, mode });
-      if (!useBalance) {
+      if (useBalance) {
+        if (cashAttempt?.stake !== stake || cashAttempt?.target !== selected.id) {
+          cashAttempt = { target: selected.id, stake, id: crypto.randomUUID() };
+        }
+        fields.set('id', cashAttempt.id);
+      } else {
         if (demoAttempt?.stake !== stake || demoAttempt?.target !== selected.id) {
           demoAttempt = { target: selected.id, stake, id: crypto.randomUUID() };
         }
@@ -486,6 +491,7 @@ async function upgrader() {
         method: 'POST', body: fields
       });
       if (useBalance) {
+        cashAttempt = undefined;
         balanceCents = result.balanceCents;
         publishBalance(balanceCents);
       } else {

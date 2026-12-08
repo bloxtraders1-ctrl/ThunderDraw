@@ -460,7 +460,7 @@ async function run() {
   assert.equal(approvedReserve.json().status, 'approved');
   assert.equal((await send('/healthz')).json().cashPlayEnabled, true);
   assert.doesNotMatch((await send('/en/limbo', { headers: cashHeaders })).text, /<html data-td-demo-only/);
-  assert.equal((await send('/api/towers', { headers: cashHeaders })).status, 403);
+  assert.equal((await send('/api/towers', { headers: cashHeaders })).status, 200);
   assert.equal((await send('/api/limbo', { headers: cashHeaders, body: testRoll })).status, 409);
   assert.equal(await cashBalance(), 10000);
   const rolled = await send('/api/limbo', { headers: await committed('limbo'), body: testRoll });
@@ -485,13 +485,111 @@ async function run() {
   const demoRoll = await send('/api/limbo?mode=demo&session=' + randomUUID(), { headers: cashHeaders, body: testRoll });
   assert.equal(demoRoll.status, 200, demoRoll.text);
   assert.equal(await cashBalance(), drop.cashBalanceCents);
+
+  const checked = async (route, options) => {
+    const response = await send(route, options);
+    assert.equal(response.status, 200, response.text);
+    return response.json();
+  };
+  const postCash = (game, body, draw = false, route = '/api/' + game) => (draw ? committed(game) : Promise.resolve(cashHeaders))
+    .then(headers => checked(route, { headers, body }));
+  for (const game of ['keno', 'mines', 'towers', 'blackjack', 'coinflip', 'item-upgrader']) {
+    const page = await send('/en/' + game, { headers: cashHeaders });
+    assert.equal(page.status, 200, game);
+    assert.doesNotMatch(page.text, /<html data-td-demo-only/, game);
+  }
+
+  const kenoBefore = await cashBalance();
+  const kenoAction = { id: randomUUID(), action: 'start', stake: 100, risk: 'classic', picks: '1,2,3' };
+  const keno = await postCash('keno', kenoAction, true);
+  assert.equal(keno.cashBalanceCents, kenoBefore - 100 + keno.round.payoutCents);
+  assert.equal((await postCash('keno', kenoAction)).replayed, true);
+
+  for (const [game, terms] of [['mines', { mines: 3 }], ['towers', { difficulty: 'easy' }], ['blackjack', {}]]) {
+    const prior = await cashBalance();
+    const action = { ...terms, id: randomUUID(), action: game === 'blackjack' ? 'deal' : 'start', stake: 100 };
+    let state = await postCash(game, action, true);
+    assert.equal(state.fairness.precommitted, true, game);
+    if (state.round.status === 'active') {
+      assert.equal(state.fairness.serverSeed, undefined);
+      assert.equal(state.cashBalanceCents, prior - 100);
+      assert.equal((await checked('/api/' + game, { headers: cashHeaders })).round.id, action.id);
+      const move = { id: randomUUID(), action: game === 'blackjack' ? 'stand' : 'reveal',
+        roundId: state.round.id, revision: state.round.revision, tile: 0 };
+      state = await postCash(game, move);
+      assert.equal((await postCash(game, move)).replayed, true);
+      if (state.round.status === 'active') state = await postCash(game, { id: randomUUID(),
+        action: 'cashout', roundId: state.round.id, revision: state.round.revision });
+    }
+    assert.equal(state.round.status, 'finished', game);
+    assert.equal(state.cashBalanceCents, prior - 100 + state.round.payoutCents, game);
+  }
+
+  const coinBefore = await cashBalance();
+  const cashFlipId = randomUUID();
+  const cashFlip = { id: cashFlipId, roundId: cashFlipId, action: 'start', mode: 'balance', side: 'lightning', stake: 100, step: 0 };
+  let flipped = await postCash('coinflip', cashFlip, true);
+  if (flipped.active) {
+    assert.equal(flipped.balanceCents, coinBefore - 100);
+    flipped = await postCash('coinflip', { ...cashFlip, id: randomUUID(), action: 'cashout', step: flipped.active.hits });
+  }
+  assert.equal(flipped.cashBalanceCents, coinBefore - 100 + flipped.round.payoutCents);
+  assert.equal((await postCash('coinflip', cashFlip)).replayed, true);
+
+  const upgradeBefore = await cashBalance();
+  const target = (await checked('/api/upgrader/items', { headers: cashHeaders })).find(item => item.cents > 100 && item.cents < 10000);
+  const upgraded = await postCash('upgrader', { id: randomUUID(), mode: 'balance', target: target.id, stake: 50 }, true, '/api/upgrader/roll');
+  assert.equal(upgraded.cashBalanceCents, upgradeBefore - 50 + (upgraded.won ? target.cents : 0));
+
+  const battleBefore = await cashBalance();
+  const cashBattle = await checked('/_saved/apiv1.sharkdraw.com/api/fight/save', { headers: cashHeaders,
+    body: { 'boxs[0]': 3, num: 2, person_team: 0, mode: 0, fast: 0, type: 0, finally: 0, borrow: 20 } });
+  const cashRoom = '/_local/battle/' + cashBattle.data.uuid;
+  const fighting = await checked(cashRoom, { headers: cashHeaders });
+  assert.equal(fighting.preview, false);
+  const fought = await checked(cashRoom, { headers: { ...cashHeaders, 'x-td-client-seed': 'cash-battle-fixture' }, body: {} });
+  assert.equal(fought.result.fairness.precommitted, true);
+  assert.equal(fought.cashBalanceCents, battleBefore - fought.borrowing.stake + fought.borrowing.payout);
+  assert.equal((await checked(cashRoom, { headers: cashHeaders, body: {} })).cashBalanceCents, fought.cashBalanceCents);
+
+  const newPlayer = await send('/auth/signup', { headers: { cookie: '' }, body: {
+    name: 'New cash player', email: 'new-cash@example.invalid', password: randomUUID(), acceptTerms: '1', termsVersion,
+  } });
+  assert.equal(newPlayer.status, 200, newPlayer.text);
+  const newHeaders = { cookie: newPlayer.headers['set-cookie'][0].split(';')[0] };
+  assert.deepEqual(await checked('/api/account/wallet', { headers: newHeaders }),
+    { balanceCents: 0, cashBalanceCents: 0, reservedCents: 0 });
+  assert.equal((await checked('/api/keno?mode=demo&session=' + randomUUID(), { headers: newHeaders })).balanceCents, 100000);
+  assert.equal((await checked('/api/account/wallet', { headers: newHeaders })).balanceCents, 0);
+
+  const offerPage = await send('/en/wallet', { headers: cashHeaders });
+  assert.match(offerPage.text, /Deposit with bonus/);
+  assert.doesNotMatch(offerPage.text, /Demo balance|Virtual balance/);
+  const bonusRequest = { ...form, id: randomUUID(), amount: '10', depositType: 'bonus', reference: '0x' + '9'.repeat(64) };
+  const bonusBefore = await cashBalance();
+  const pendingBonus = await checked(depositRoute, { headers: cashHeaders, body: bonusRequest });
+  assert.equal(pendingBonus.bonus.cents, 100);
+  assert.equal(pendingBonus.bonus.requiredCents, 2000);
+  assert.equal(await cashBalance(), bonusBefore);
+  for (let approval = 0; approval < 2; approval++) {
+    await checked('/Noope-admin/action', { headers: { cookie: reserveCashier },
+      body: { operation: 'cash-approve', record: bonusRequest.id } });
+    assert.equal(await cashBalance(), bonusBefore + 1100);
+  }
+  const blockedBonusWithdraw = await send(withdrawalRoute, { headers: cashHeaders,
+    body: { ...withdrawal, balance: bonusBefore + 1100, id: randomUUID() } });
+  assert.equal(blockedBonusWithdraw.status, 409);
+  assert.match(blockedBonusWithdraw.json().message, /\$20\.00 in qualifying wagers/);
+  const cleared = await postCash('limbo', { action: 'roll', id: randomUUID(), stake: 5000, target: 200 }, true);
+  assert.equal((await send('/en/wallet?tab=withdraw', { headers: cashHeaders })).text.includes('in qualifying wagers left before withdrawal.'), false);
   await stop();
   const played = openCashLedger(path.join(dataDirectory, 'cash.sqlite'));
   try {
-    assert.equal(played.balance(creator.id).available, drop.cashBalanceCents);
-    assert.equal(played.balance(creator.id).available + played.balance(reserveId).available, 100010000);
+    assert.equal(played.balance(creator.id).available, cleared.cashBalanceCents);
+    assert.equal(played.bonusRemaining(creator.id), 0);
+    assert.equal(played.balance(creator.id).available + played.balance(reserveId).available, 100011000);
   } finally { played.close(); }
-  console.log('PASS hosted cash play: precommitted Limbo and pack Borrow, idempotent retries, isolated demos, conserved cash, and persisted settlement.');
+  console.log('PASS hosted cash play: all Originals, Item Upgrader, packs, Case Battles, isolated demos, conserved cash, and cashier-funded deposit bonuses.');
   console.log('PASS hosted service: HTTPS host and cookies, Google consent, signed callback and duplicate-email protection, standard Tester odds, cash-only Wallet, isolated game demos, restart persistence, administrator MFA and authorization, and live chat.');
 }
 
