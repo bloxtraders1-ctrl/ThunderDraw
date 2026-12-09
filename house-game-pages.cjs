@@ -169,7 +169,8 @@ function boardGamePage(kind, signedIn) {
           </dl>`}
           <button type="submit" class="td-house-primary" data-board-start disabled>${copy.start}</button>
           ${kind === 'keno' ? '' : `<button type="button" data-board-cash class="td-house-primary" hidden>Cash out</button>`}
-          ${kind === 'mines' ? `<button type="button" data-board-random hidden>Pick a random tile</button>` : ''}
+          ${kind === 'mines' || kind === 'towers' ?
+            `<button type="button" data-board-random hidden>${kind === 'towers' ? 'Pick Random' : 'Pick a random tile'}</button>` : ''}
           <button type="button" data-board-retry hidden>Retry last action</button>
         </form>
         <p class="td-house-error" data-house-error role="alert"></p>

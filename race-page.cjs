@@ -1,5 +1,5 @@
 'use strict';
-const { gameRates, lowBands, requirements } = require('./wager-policy.cjs');
+const { gameRates, lowBands, limboLowTarget, requirements } = require('./wager-policy.cjs');
 
 const { credits, escapeHTML } = require('./account-pages.cjs');
 const { accountPolicy, accountStatuses } = require('./account-controls.cjs');
@@ -180,9 +180,10 @@ function publicRacePage({ title, description, now, start, end, inProgress, rows,
       <div><p>Standings are based on qualifying cash wagers settled during the race. Admin and streamer accounts are ineligible. Race prizes require 5× qualifying wagering before withdrawal.</p>
       <dl>${Object.entries(gameRates).filter(([name]) => name !== 'upgrader').map(([name, rate]) => `<div><dt>${name[0].toUpperCase() + name.slice(1)}</dt><dd>${rate}%</dd></div>`).join('')}</dl>
       <h3>Low targets and cash-outs</h3>
-      <p>For a target or cash-out below 1.95×, use the first row that covers your multiplier. At 1.95× or higher, the usual game rate applies.</p>
+      <p>Limbo counts ${limboLowTarget.rate}% of the stake below ${(limboLowTarget.threshold / 100).toFixed(2)}× and ${gameRates.limbo}% at or above it.</p>
+      <p>For other games, use the first row that covers a target or cash-out below 1.95×. At 1.95× or higher, the usual game rate applies.</p>
       <ul>${lowBands.map(([limit, rate]) => `<li>Up to ${(limit / 100).toFixed(2)}× counts at ${rate}% of the usual rate.</li>`).join('')}</ul>
-      <p>For Limbo, Mines, and Keno, those first three bands count at 2%, 4%, and 10% of the usual rate. For Keno, the multiplier is the lowest positive payout for your risk setting and number of picks. Demo and play-credit stakes do not count. Standard deposits carry 1× wagering. Deposit offers show their own wagering terms. New tips require ${requirements.tip}× qualifying wagering before withdrawal. Race prizes and other rewards carry 5×.</p></div>
+      <p>For Mines and Keno, those first three bands count at 2%, 4%, and 10% of the usual rate. For Keno, the multiplier is the lowest positive payout for your risk setting and number of picks. Demo and play-credit stakes do not count. Standard deposits carry 1× wagering. Deposit offers show their own wagering terms. New tips require ${requirements.tip}× qualifying wagering before withdrawal. Race prizes and other rewards carry 5×.</p></div>
     </details>
   </main>`;
 }

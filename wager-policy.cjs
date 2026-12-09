@@ -7,6 +7,7 @@ const requirements = { deposit: 1, tip: 5, reward: 5 };
 const turnoverSources = ['deposit', 'depositBonus', 'tip', 'reward'];
 const gameRates = { packs: 100, battles: 100, upgrader: 100, mines: 100, towers: 100,
   keno: 100, limbo: 50, coinflip: 30, blackjack: 13 };
+const limboLowTarget = Object.freeze({ threshold: 195, rate: 30 });
 const lowBands = [[105, 10], [110, 20], [120, 50], [194, 75]];
 const extraLow = new Set(['limbo', 'upgrader', 'mines', 'keno']);
 
@@ -67,8 +68,11 @@ function advanceWager(wallet, cents) {
   }
 }
 
-function wagerCredit(game, cents, multiplierHundredths) {
+function wagerCredit(game, cents, multiplierHundredths, { legacyLimbo = false } = {}) {
   if (!Number.isSafeInteger(cents) || cents <= 0) return 0;
+  if (game === 'limbo' && !legacyLimbo && multiplierHundredths < limboLowTarget.threshold) {
+    return Number(BigInt(cents) * BigInt(limboLowTarget.rate) / 100n);
+  }
   const band = lowBands.find(([limit]) => multiplierHundredths <= limit);
   let percent = band?.[1] ?? 100;
   if (band && band[0] <= 120 && extraLow.has(game)) percent /= 5;
@@ -80,5 +84,5 @@ function withdrawalHold(wallet) {
   return amount ? { status: 409, error: dollars(amount) + ' in qualifying wagers remains before you can withdraw or send tips.' } : null;
 }
 
-module.exports = { minDeposit, minWithdrawal, minTip, parseTipAmount, requirements, gameRates, lowBands, dollars, remaining,
+module.exports = { minDeposit, minWithdrawal, minTip, parseTipAmount, requirements, gameRates, lowBands, limboLowTarget, dollars, remaining,
   requireWager, requireWagerTotal, advanceWager, wagerCredit, withdrawalHold, withdrawalProgress };

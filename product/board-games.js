@@ -236,13 +236,13 @@
       cash.hidden = !active || Boolean(pending);
       cash.disabled = locked || !active?.picks.length;
       cash.textContent = active?.picks.length ? 'Cash out ' + money(active.payoutCents) : 'Cash out';
+      random.hidden = !active || Boolean(pending);
+      random.disabled = locked || !active;
       if (isMines) {
         const safeLeft = odds.mines.size - Number(setting.value) - (active?.picks.length || 0);
         find('[data-board-meta]').textContent = active
           ? safeLeft + (safeLeft === 1 ? ' diamond left' : ' diamonds left')
           : setting.value + (setting.value === '1' ? ' mine' : ' mines');
-        random.hidden = !active || Boolean(pending);
-        random.disabled = locked;
       } else {
         const { safe, doors } = odds.towers.difficulties[round?.difficulty ?? setting.value];
         const cleared = floorsCleared(round);
@@ -466,12 +466,18 @@
     if (isTowers && state?.round?.status === 'finished') clearResult();
     render();
   });
+  function revealTile(tile, keyboard) {
+    const round = activeRound();
+    if (round && tile && !tile.disabled && !busy && !pending) {
+      void play({ action: 'reveal', tile: tile.dataset.tile, roundId: round.id, revision: round.revision }, keyboard);
+    }
+  }
+
   grid.addEventListener('click', event => {
     const tile = event.target.closest('[data-tile]');
     if (!tile || tile.disabled || busy || pending || !state) return;
     if (!isKeno) {
-      const round = activeRound();
-      if (round) void play({ action: 'reveal', tile: tile.dataset.tile, roundId: round.id, revision: round.revision }, event.detail === 0);
+      revealTile(tile, event.detail === 0);
       return;
     }
     const number = Number(tile.dataset.tile) + 1;
@@ -490,11 +496,15 @@
     if (round?.picks.length && !pending) void play({ action: 'cashout', roundId: round.id, revision: round.revision }, event.detail === 0);
   });
   retry.addEventListener('click', event => { if (pending) void play(pending, event.detail === 0); });
-  random?.addEventListener('click', () => {
+  random?.addEventListener('click', event => {
     if (busy || pending) return;
-    if (isMines) {
-      const tiles = [...grid.querySelectorAll('button:not(:disabled)')];
-      tiles[Math.floor(Math.random() * tiles.length)]?.click();
+    if (!isKeno) {
+      const round = activeRound();
+      if (!round) return;
+      const row = isTowers ? grid.querySelector('[data-floor="' + round.picks.length + '"]') : grid;
+      if (!row) return;
+      const tiles = row.querySelectorAll('button:not(:disabled)');
+      revealTile(tiles[Math.floor(Math.random() * tiles.length)], event.detail === 0);
     } else {
       const count = picks.size || 5;
       const pool = Array.from({ length: odds.keno.size }, (_, index) => index + 1);

@@ -698,9 +698,12 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       const playerAfter = availableAfterStake + payout;
       writeBalance.run(account, playerAfter, funds.reserved);
       writeBalance.run(treasury, treasuryAfterStake - payout, reserve.reserved);
-      advanceBonus(account, wagerCredit(game, stake, multiplier));
-      addPlay.run(account, id, game, treasury, stake, payout, maxPayout, signature, JSON.stringify(result), date);
-      return { ...result, balanceCents: playerAfter };
+      const qualifying = wagerCredit(game, stake, multiplier);
+      advanceBonus(account, qualifying);
+      // Preserve the credit applied at settlement when historical Limbo receipts are projected.
+      const receipt = game === 'limbo' ? { ...result, qualifyingWagerCents: qualifying } : result;
+      addPlay.run(account, id, game, treasury, stake, payout, maxPayout, signature, JSON.stringify(receipt), date);
+      return { ...receipt, balanceCents: playerAfter };
     });
   }
 

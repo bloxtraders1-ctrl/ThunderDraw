@@ -37,7 +37,8 @@ function cashActivityView(rows, wagerCredit, houseQualifying, trackRaceStake, ra
         if (game === 'upgrader' && (!Number.isSafeInteger(result.target?.cents) || row.stake <= 0)) throw Error('Missing quote');
         const multiplier = game === 'limbo' ? signature.target : game === 'upgrader'
           ? Math.floor(result.target.cents * 100 / row.stake) : undefined;
-        credit = wagerCredit(label, row.stake, multiplier);
+        credit = game === 'limbo' && Number.isSafeInteger(result.qualifyingWagerCents)
+          ? result.qualifyingWagerCents : wagerCredit(label, row.stake, multiplier, { legacyLimbo: game === 'limbo' });
       } catch {}
       settled(label, row.stake, row.payout, row.created_at, credit);
       continue;
