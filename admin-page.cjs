@@ -10,6 +10,7 @@ const { streamerTerms } = require('./streamer.cjs');
 const { minimumClaimTurnover } = require('./streamer-funding.cjs');
 const { depositAddresses } = require('./wallet-deposit.cjs');
 const { progression, formatWager } = require('./levels.cjs');
+const { adjustableWagerGames, wagerBands, wagerRateKeys } = require('./wager-policy.cjs');
 
 const adminRoute = '/Noope-admin';
 const hosted = process.env.RENDER === 'true' || Boolean(process.env.THUNDERDRAW_PUBLIC_ORIGIN) || process.env.NODE_ENV === 'production';
@@ -31,6 +32,8 @@ const noticeText = {
   'reject-withdrawal': 'Withdrawal rejected and funds returned.',
   controls: 'Account controls saved.',
   adjust: 'Balance adjustment recorded.',
+  'cash-adjust': 'Cash balance adjustment recorded.',
+  'save-wager-rates': 'Wager rates saved.',
   'pay-race-prize': 'Race prize credited to the player’s balance.',
   'disqualify-race-prize': 'Player disqualified from this race’s prize.',
   'save-deposit-address': 'Deposit address saved.',
@@ -117,13 +120,54 @@ function cashierPage(deposits, withdrawals, queue) {
       ${history.length ? history.map(record => paymentCard(record, kind)).join('') : `<p class="td-admin-empty">No ${kind}s reviewed yet.</p>`}</details>`;
 }
 
-function userDetail(account, actor) {
+const betGameNames = { limbo: 'Limbo', packs: 'Mystery Boxes', battles: 'Case Battles', mines: 'Mines',
+  towers: 'Towers', keno: 'Keno', blackjack: 'Blackjack', coinflip: 'Coinflip', upgrader: 'Upgrader' };
+const betURL = id => tabURL('bets') + (id ? '&amp;member=' + encodeURIComponent(id) : '');
+function recentBetsPage(bets, account) {
+  return `<section class="td-admin-section"><h2>Recent Bets${account ? ' · ' + escapeHTML(account.name) : ''}</h2>
+    ${account ? `<p><a href="${betURL()}">View all players</a></p>` : ''}
+    ${bets.length ? `<div class="td-admin-table"><table>
+      <thead><tr><th scope="col">Settled (UTC)</th><th scope="col">Player</th><th scope="col">Game</th>
+        <th scope="col">Stake</th><th scope="col">Qualifying</th><th scope="col">Payout</th><th scope="col">Net</th></tr></thead>
+      <tbody>${bets.map(bet => {
+        const net = bet.payout - bet.stake;
+        return `<tr><td>${readableDate(bet.date)}<small><code>${escapeHTML(bet.id)}</code></small></td>
+          <th scope="row"><a href="${userURL(bet.account.id)}">${escapeHTML(bet.account.name)}</a></th>
+          <td>${betGameNames[bet.game] ?? escapeHTML(bet.game)}${Number.isSafeInteger(bet.target) ? '<small>' + (bet.target / 100).toFixed(2) + '× target</small>' : ''}</td>
+          <td>${dollars(bet.stake)}</td><td>${Number.isSafeInteger(bet.credit) ? dollars(bet.credit) : '—'}</td>
+          <td>${dollars(bet.payout)}</td><td>${net < 0 ? '−' : net > 0 ? '+' : ''}${dollars(Math.abs(net))}</td></tr>`;
+      }).join('')}</tbody>
+    </table></div>` : '<p>No settled cash bets to display.</p>'}</section>`;
+}
+function balanceEditor(account, mayAdjustCash) {
+  if (hosted && !mayAdjustCash) return '<section><h3>Cash balance</h3><p>The configured reserve operator can edit available cash.</p></section>';
+  if (hosted) return `<form method="post" action="${adminRoute}/action">
+    <h3>Cash balance</h3>
+    ${hidden('operation', 'cash-adjust')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
+    ${hidden('expected', String(account.wallet.balanceCents))}
+    <label>Action<select name="mode"><option value="set">Set available balance</option><option value="adjust">Add or subtract funds</option></select></label>
+    <label>Amount (USD)<input type="number" name="amount" min="-1000000" max="1000000" step="0.01" required></label>
+    <p>Additions come from the available game reserve. Deductions go back to it. Use a negative amount to subtract funds.</p>
+    <label>Reason<input type="text" name="reason" minlength="3" maxlength="160" required></label>
+    <button class="td-admin-primary">Save cash balance</button>
+  </form>`;
+  return `<form method="post" action="${adminRoute}/action">
+    <h3>Adjust balance</h3>
+    ${hidden('operation', 'adjust')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
+    <label>Adjustment (USD)<input type="number" name="amount" min="-1000000" max="1000000" step="0.01" required></label>
+    <label>Reason<input type="text" name="reason" minlength="3" maxlength="160" required></label>
+    <button class="td-admin-secondary">Apply adjustment</button>
+  </form>`;
+}
+
+function userDetail(account, actor, mayAdjustCash, recentBets) {
   const { status, limits = {} } = accountPolicy(account.wallet);
   const role = accountRole(account.wallet);
   const bounty = vip.currentBounty(account.wallet, Date.now());
   return `<section class="td-admin-section">
     <h2>${escapeHTML(account.name)}</h2><p><code>${accountCode(account.id)}</code> · ${account.wallet.cashWalletUnavailable ? 'Cash wallet unavailable' : dollars(account.wallet.balanceCents) + ' available'}</p>
-    ${account.wallet.cashStats ? `<dl><dt>Reserved withdrawals</dt><dd>${dollars(account.wallet.cashStats.reserved)}</dd>
+    <p><a href="${betURL(account.id)}">View player bets</a></p>
+    ${account.wallet.cashStats ? `<dl class="td-admin-user-stats"><dt>Reserved withdrawals</dt><dd>${dollars(account.wallet.cashStats.reserved)}</dd>
       <dt>Total cash stakes</dt><dd>${dollars(account.wallet.cashStats.stakes)}</dd>
       <dt>Qualifying wager</dt><dd>${formatWager(progression(account.wallet).wagered, true)}</dd>
       <dt>Approved deposits</dt><dd>${dollars(account.wallet.cashStats.deposits)}</dd>
@@ -136,7 +180,7 @@ function userDetail(account, actor) {
         ${hidden('operation', 'controls')}${hidden('member', account.id)}
         <label>Role<select name="accountRole">${Object.entries(accountRoles).map(([key, label]) =>
           `<option value="${key}"${key === role ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
-        <p>All roles use standard paid odds and can earn race prizes. Tester demo odds are ${100 / testerDemoDivisor}% of standard in Coinflip and pack previews.</p>
+        <p>All roles use standard paid odds. Admins and streamers are excluded from race standings. Tester demo odds are ${100 / testerDemoDivisor}% of standard in Coinflip and pack previews.</p>
         <label>Account status<select name="accountStatus">${Object.entries(accountStatuses)
           .filter(([key]) => actor !== account.id || key === 'active')
           .map(([key, label]) => `<option value="${key}"${key === status ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
@@ -145,15 +189,7 @@ function userDetail(account, actor) {
           `<label>${label}<input type="number" name="${key}" min="0" max="1000000" step="0.01" value="${limits?.[key] == null ? '' : (limits[key] / 100).toFixed(2)}"></label>`).join('')}</div>
         <button class="td-admin-primary">Save controls</button>
       </form>
-      ${hosted ? `<section><h3>Balance adjustments</h3>
-        <p>Cash adjustments require a funded, audited ledger correction. Use Cashier to approve verified deposits or review withdrawals. Legacy balance adjustments are disabled.</p></section>` : `      <form method="post" action="${adminRoute}/action">
-        <h3>Adjust balance</h3>
-        ${hidden('operation', 'adjust')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
-        <label>Adjustment (USD)<input type="number" name="amount" min="-1000000" max="1000000" step="0.01" required></label>
-        <p>Enter a positive amount to add funds or a negative amount to deduct funds.</p>
-        <label>Reason<input type="text" name="reason" minlength="3" maxlength="160" required></label>
-        <button class="td-admin-secondary">Apply adjustment</button>
-      </form>`}
+      ${balanceEditor(account, mayAdjustCash)}
       ${vip.isVip(account.wallet) ? `<form method="post" action="${adminRoute}/action">
         <h3>VIP perks</h3>${hidden('operation', 'vip-settings')}${hidden('member', account.id)}
         <label>Monthly lossback (%)<input name="lossback" type="number" min="0" max="20" step="1" value="${vip.settings(account.wallet).lossback}" required></label>
@@ -172,14 +208,14 @@ function userDetail(account, actor) {
         <button class="td-admin-secondary">Credit wager bounty</button>
       </form>` : `<p>VIP eligibility requires a single approved deposit of ${dollars(vip.minimumVipDeposit(Date.now()))} or more.</p>`}
     </div>
-  </section>`;
+  </section>${recentBets.length ? recentBetsPage(recentBets.slice(0, 10), account) : ''}`;
 }
 
-function usersPage(entries, query, member, actor) {
+function usersPage(entries, query, member, actor, mayAdjustCash, recentBets) {
   const selected = entries.find(account => account.id === member);
   const matches = entries.filter(account =>
-    [account.name, accountCode(account.id)].some(value => value.toLowerCase().includes(query.toLowerCase())));
-  return `${selected ? userDetail(selected, actor) : ''}
+    [account.name, account.id].some(value => value.toLowerCase().includes(query.toLowerCase())));
+  return `${selected ? userDetail(selected, actor, mayAdjustCash, recentBets) : ''}
     <section class="td-admin-section"><h2>Users</h2>
       <form action="${adminRoute}" method="get" class="td-admin-search">${hidden('tab', 'users')}
         <input type="search" name="q" aria-label="Search by name or account ID" placeholder="Search by name or account ID" maxlength="80" value="${escapeHTML(query)}">
@@ -236,8 +272,11 @@ function auditDetails(event) {
     ${changes.length ? `<small>${changes.join(' · ')}</small>` : ''}`;
 }
 
-function auditPage(entries) {
+function auditPage(entries, adjustments) {
+  const accounts = new Map(entries.map(account => [account.id, account]));
   const events = entries.flatMap(account => (account.wallet.adminAudit || []).map(event => ({ ...event, account })))
+    .concat(adjustments.map(row => ({ date: row.created_at, actor: row.actor, account: accounts.get(row.account) ?? { id: row.account },
+      action: 'Cash balance adjusted', reason: row.reason, before: row.before_cents, after: row.after_cents })))
     .sort((a, b) => b.date - a.date).slice(0, 100);
   return `<section class="td-admin-section"><h2>Admin activity</h2>
     ${events.length ? `<div class="td-admin-table"><table>
@@ -335,15 +374,42 @@ function streamerQueue(entries, member, now) {
     <section class="td-admin-section"><h2>Cashout and leaderboard review</h2>${reviews.join('') || '<p>No streamer requests to review.</p>'}</section>`;
 }
 
-function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue, promoCodes, waitingBattles = 0 }) {
+function wagerRatesPage(settings) {
+  if (!settings) return '<section class="td-admin-section"><h2>Wager Rates</h2><p>Cash wager settings are unavailable.</p></section>';
+  const labels = Object.fromEntries([['base', 'Default rate'], ...wagerBands.map(band => [band.key, band.label])]);
+  const gameNotes = {
+    limbo: 'Uses the chosen cashout target.',
+    mines: 'Uses the multiplier for the picks cleared.',
+    towers: 'Uses the multiplier for the floors cleared.',
+    keno: 'Uses the lowest positive multiplier on the selected paytable.',
+    coinflip: 'Uses the multiplier of the final flip or cashout.',
+    blackjack: 'Applies a single rate to the full round stake, including splits and doubles.',
+    upgrader: 'Uses the quoted target value divided by the stake.',
+  };
+  return `<section class="td-admin-section td-admin-wager-rates"><h2>Wager Rates</h2>
+    <p>Packs and Case Battles count at <strong>100%</strong> of the cash stake.</p>
+    <p>Enter whole percentages from 0 to 100. A blank band uses the game’s default rate. A blank default keeps the built-in rate for that bet. Changes apply when a cash bet settles.</p>
+    ${Object.entries(adjustableWagerGames).map(([game, label]) => {
+      const saved = settings[game];
+      return `<form method="post" action="${adminRoute}/action">
+        ${hidden('operation', 'save-wager-rates')}${hidden('game', game)}
+        <fieldset><legend>${label}</legend><p>${gameNotes[game]}</p>
+        <div class="td-admin-wager-fields">${wagerRateKeys(game).map(key => `<label>${labels[key]}
+          <input type="number" name="${key}" min="0" max="100" step="1" inputmode="numeric" placeholder="%" value="${saved?.rates[key] ?? ''}"></label>`).join('')}</div>
+        <div class="td-admin-wager-footer"><button class="td-admin-primary">Save ${label}</button>
+        ${saved ? `<small>Updated ${readableDate(saved.updated_at)} UTC by ${accountCode(saved.actor)}</small>` : ''}</div></fieldset></form>`;
+    }).join('')}</section>`;
+}
+
+function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue, promoCodes, recentBets = [], adjustments = [], mayAdjustCash = false, waitingBattles = 0, wagerSettings }) {
   const entries = [...accounts].sort((a, b) => b.createdAt - a.createdAt);
   const deposits = entries.flatMap(account => (account.wallet.depositClaims || []).map(claim => ({ ...claim, account })));
   const withdrawals = entries.flatMap(account => (account.wallet.cartTransactions || [])
     .filter(transaction => transaction.action === 'withdraw').map(transaction => ({ ...transaction, account })));
   const now = Date.now();
   const flags = reviewFlags(entries, now);
-  const tabs = { overview: 'Overview', cashier: 'Cashier', 'promo-codes': 'Promo codes', battles: 'Battles', users: 'Users', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
-    flags: 'Flags', race: 'Races', activity: 'Admin Activity' };
+  const tabs = { overview: 'Overview', cashier: 'Cashier', 'promo-codes': 'Promo codes', battles: 'Battles', users: 'Users', bets: 'Recent Bets', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
+    'wager-rates': 'Wager Rates', flags: 'Flags', race: 'Races', activity: 'Admin Activity' };
   const tab = Object.hasOwn(tabs, params.get('tab')) ? params.get('tab') : 'overview';
   const counters = {
     cashier: cashQueue?.count ?? (deposits.filter(record => record.status === 'pending').length + withdrawals.filter(record => record.status === 'pending').length),
@@ -358,13 +424,15 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
   const saved = Object.hasOwn(noticeText, params.get('saved')) ? noticeText[params.get('saved')] : '';
   let content;
   switch (tab) {
-    case 'users': content = usersPage(entries, (params.get('q') || '').trim().slice(0, 80), params.get('member'), actor); break;
+    case 'users': content = usersPage(entries, (params.get('q') || '').trim().slice(0, 80), params.get('member'), actor, mayAdjustCash, recentBets); break;
+    case 'bets': content = recentBetsPage(recentBets, entries.find(account => account.id === params.get('member'))); break;
     case 'streamers': content = streamerQueue(entries, params.get('member'), now); break;
     case 'deposit-addresses': content = depositSettingsPage(depositsConfig); break;
     case 'flags': content = flagsPage(flags, params.get('kind')); break;
     case 'race': content = racePage(entries, raceJournal, { ...race, week: params.get('week'), now: Date.now(), admin: adminRoute }); break;
-    case 'activity': content = auditPage(entries); break;
+    case 'activity': content = auditPage(entries, adjustments); break;
     case 'promo-codes': content = promoCodes ?? ''; break;
+    case 'wager-rates': content = wagerRatesPage(wagerSettings); break;
     case 'battles': {
       const cancelled = params.get('cancelled');
       content = `<section class="td-admin-section"><h2>Waiting battles</h2>
@@ -383,7 +451,7 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
         ['users', 'Player accounts', entries.length], ['flags', 'Review flags', counters.flags]].map(([key, label, value]) =>
           `<a href="${tabURL(key)}"><span>${label}</span><b>${value}</b></a>`).join('')}
       </div></section>
-      ${auditPage(entries)}`;
+      ${auditPage(entries, adjustments)}`;
   }
   return `<main class="td-admin">
     <header class="td-admin-header"><img src="/bolt.webp" alt="" width="42" height="54"><div><h1>ThunderDraw Admin</h1><p>Account <code>${accountCode(actor)}</code></p></div><a href="/en/account">Back to account</a></header>

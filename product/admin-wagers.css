@@ -1,0 +1,37 @@
+.td-admin-user-stats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+  margin: 14px 0;
+  padding: 3px 12px;
+  border: 1px solid #394f5d;
+  border-radius: 7px;
+  background: #18252e;
+}
+.td-admin-user-stats :is(dt, dd) { margin: 0; padding: 7px 0; border-bottom: 1px solid #304552; }
+.td-admin-user-stats dt { color: #bad0db; }
+.td-admin-user-stats dd { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.td-admin-user-stats :is(dt, dd):nth-last-child(-n+2) { border-bottom: 0; }
+.td-admin-user-forms form :is(input, select) { width: 100%; box-sizing: border-box; }
+@media (max-width: 520px) {
+  .td-admin-limit-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+.td-admin-wager-rates > p { margin: 8px 0; }
+.td-admin-wager-rates form { margin-top: 16px; }
+.td-admin-wager-rates fieldset {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #394f5d;
+  border-radius: 7px;
+}
+.td-admin-wager-rates legend { padding-inline: 6px; font-weight: 700; }
+.td-admin-wager-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.td-admin-wager-fields label { display: grid; gap: 4px; }
+.td-admin-wager-fields input { width: 100%; box-sizing: border-box; }
+.td-admin-wager-footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

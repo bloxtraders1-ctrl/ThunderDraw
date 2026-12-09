@@ -158,21 +158,22 @@ function milestoneSection(member, wagered, credited) {
   </div>`) }`;
 }
 
-function weightExamples() {
+function weightExamples(wagerSettings) {
   const games = [['packs', 'Mystery Boxes'], ['battles', 'Case Battles'], ['towers', 'Towers'],
     ['mines', 'Mines'], ['keno', 'Keno'], ['limbo', 'Limbo'], ['coinflip', 'Coinflip'], ['blackjack', 'Blackjack']];
-  const rates = [...new Set(games.map(([game]) => gameRates[game]))].sort((a, b) => b - a);
+  const baseRate = game => wagerSettings[game]?.rates.base ?? gameRates[game];
+  const rates = [...new Set(games.map(([game]) => baseRate(game)))].sort((a, b) => b - a);
   const examples = [100_000, 1_000_000, 10_000_000];
   return popup('vip-weights', 'Qualifying Wager Examples', `<div class="td-vip-info-section">
-    <p>Compare the base rates for settled cash wagers. Low targets and early cash-outs can reduce what counts.</p>
+    <p>Compare the base rates for settled cash wagers. Your multiplier can change what counts.</p>
     <fieldset class="td-vip-weight-picker" data-vip-weight-picker><legend>Example cash stake</legend>
       <div class="td-vip-weight-options">${examples.map((stake, index) =>
         `<label><input type="radio" name="vip-stake" value="${index}"${index === 1 ? ' checked' : ''}><span>${short(stake)}</span></label>`).join('')}</div>
     </fieldset>
     <table class="td-vip-info-table"><thead><tr><th scope="col">Games</th><th scope="col">Base rate</th><th scope="col">Amount counted</th></tr></thead>
       <tbody>${rates.map(rate => {
-        const group = games.filter(([game]) => gameRates[game] === rate);
-        const credits = examples.map(stake => wholeDollars(wagerCredit(group[0][0], stake)));
+        const group = games.filter(([game]) => baseRate(game) === rate);
+        const credits = examples.map(stake => wholeDollars(wagerCredit(group[0][0], stake, undefined, { rates: wagerSettings[group[0][0]]?.rates })));
         return `<tr><th scope="row">${group.map(([, label]) => label).join(', ')}</th><td>${rate}%</td>
           <td class="td-vip-money" data-vip-weight-credit="${credits.join('|')}">${credits[1]}</td></tr>`;
       }).join('')}</tbody>
@@ -204,7 +205,7 @@ function membershipPerks(member, lossback, tiers) {
   </section>`;
 }
 
-function supportingContent(account, member, approved, tiers, threshold) {
+function supportingContent(account, member, approved, tiers, threshold, wagerSettings) {
   const nextPage = member ? ['/en/raffles', 'Open Rewards'] : account ? ['/en/wallet', 'Open Wallet'] : ['/en/account', 'Sign In'];
   return `
     ${popup('vip-join', 'How to Join VIP', `<ol class="td-vip-info-section td-vip-info-guide">
@@ -239,10 +240,10 @@ function supportingContent(account, member, approved, tiers, threshold) {
       <h3>How does monthly lossback work?</h3><p>Lossback uses eligible net cash losses during VIP play. Claim it after the UTC calendar month closes.</p>
       <h3>Does my rank reset every month?</h3><p>Your rank uses lifetime qualifying wagers and carries forward.</p>
     </div>`)}
-    ${weightExamples()}`;
+    ${weightExamples(wagerSettings)}`;
 }
 
-function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], depositApproved, now = Date.now() } = {}) {
+function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], depositApproved, now = Date.now(), wagerSettings = {} } = {}) {
   const member = isVip(wallet);
   const approved = depositApproved ?? eligible(wallet, now);
   const { lossback } = settings(wallet);
@@ -296,7 +297,7 @@ function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], deposi
         <a class="${buttonClass} td-vip-action-secondary" href="/en/policies/code-of-ethics">Responsible Play</a>
       </div>
     </section>
-    ${supportingContent(account, member, approved, tiers, threshold)}
+    ${supportingContent(account, member, approved, tiers, threshold, wagerSettings)}
   </main>`;
 }
 

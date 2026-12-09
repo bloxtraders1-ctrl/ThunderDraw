@@ -33,13 +33,13 @@ function houseView(state, game, balance) {
     cashBalanceCents: balance, fairness: fairness.publicProof(saved?.fairness, saved?.round?.status !== 'active') };
 }
 
-function houseQualifying(game, round, stake) {
+function houseQualifying(game, round, stake, rates) {
   let multiplier;
   if (game === 'mines') multiplier = board.minesMultiplier(round.mines, round.picks.length, round.oddsVersion ?? 1) / 100;
   if (game === 'towers') multiplier = board.towersMultiplier(round.difficulty, round.picks.length, round.oddsVersion ?? 1) / 100;
   if (game === 'keno') multiplier = Math.min(...board.kenoTable(round.risk, round.picks.length)
     .map(row => row.multiplier).filter(value => value > 0)) / 100;
-  return wagerCredit(game, stake, multiplier);
+  return wagerCredit(game, stake, multiplier, { rates, bandMultiplier: Math.floor(multiplier) });
 }
 
 function playHouse(ledger, options, play, rngFor, hold) {
@@ -55,7 +55,7 @@ function playHouse(ledger, options, play, rngFor, hold) {
     const stake = opening ? play.stake : raisesStake ? round.stakeCents : 0;
     if (stake && hold) fail(hold.error);
     return { stake, maximum: opening ? maxHousePayout(game, play) : held };
-  }, (state, { stake, maximum, date, balance }) => {
+  }, (state, { stake, maximum, date, balance, rates }) => {
     let debited = 0;
     let payout = 0;
     const funds = {
@@ -82,7 +82,7 @@ function playHouse(ledger, options, play, rngFor, hold) {
     else delete saved.cashStake;
     const finalBalance = balance - stake + payout;
     return { result: houseView(state, game, finalBalance), payout,
-      liability: active ? maximum : 0, remember: true, qualifying: active ? 0 : houseQualifying(game, saved.round, totalStake) };
+      liability: active ? maximum : 0, remember: true, qualifying: active ? 0 : houseQualifying(game, saved.round, totalStake, rates) };
   });
 }
 
@@ -103,7 +103,7 @@ function playCoin(ledger, options, play, rngFor, hold) {
     const { levels, multiplierScale } = coinflip.settings;
     return { stake: opening ? play.stake : 0,
       maximum: opening ? Math.floor(play.stake * levels.at(-1).multiplier / multiplierScale) : held };
-  }, (state, { maximum, balance }) => {
+  }, (state, { maximum, balance, rates }) => {
     state.balanceCents = balance;
     const rng = play.action === 'cashout' ? null : rngFor('coinflip');
     const result = coinflip.applyPlay(state, play, 1, undefined, undefined, rng?.integer);
@@ -112,9 +112,11 @@ function playCoin(ledger, options, play, rngFor, hold) {
     state.coinflip.receipts = {};
     state.coinflip.history.splice(12);
     delete state.balanceCents;
+    const schedule = result.round.oddsVersion === 2 ? coinflip.settings.levels : coinflip.settings.legacyLevels;
+    const bandMultiplier = play.action === 'cashout' ? result.round.multiplier : schedule[play.step].multiplier;
     return { result, payout: result.round.status === 'paid' ? result.round.payoutCents : 0,
       liability: result.active ? maximum : 0, remember: true,
-      qualifying: result.active ? 0 : wagerCredit('coinflip', result.round.stakeCents) };
+      qualifying: result.active ? 0 : wagerCredit('coinflip', result.round.stakeCents, undefined, { rates, bandMultiplier }) };
   });
 }
 

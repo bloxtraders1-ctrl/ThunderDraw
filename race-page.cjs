@@ -1,5 +1,5 @@
 'use strict';
-const { gameRates, lowBands, limboLowTarget, requirements } = require('./wager-policy.cjs');
+const { gameRates, lowBands, limboLowTarget, requirements, adjustableWagerGames, wagerBands } = require('./wager-policy.cjs');
 
 const { credits, escapeHTML } = require('./account-pages.cjs');
 const { accountPolicy, accountStatuses } = require('./account-controls.cjs');
@@ -124,7 +124,8 @@ function racePage(entries, journal, config) {
   const member = entries.find(entry => entry.id === accountId && entry.raceEligible !== false);
   const personal = accountId ? ranked.find(entry => entry?.id === accountId) : undefined;
   return publicRacePage({
-    title, description: `The top ${schedule.length} players share the ${monthly ? 'monthly' : 'weekly'} prize pool. Coinflip contributes 30% of the cash stake.`,
+    title, description: `The top ${schedule.length} players share the ${monthly ? 'monthly' : 'weekly'} prize pool.`,
+    wagerSettings: config.wagerSettings,
     now, start: week, end, inProgress, rows, member, ranked, picker, switcher,
     next: monthly ? '/en/race?period=monthly' : '/en/race',
     wager: personal?.cents ?? (monthly ? member?.wallet.raceMonths : member?.wallet.raceWeeks)?.[week]?.cents ?? 0,
@@ -149,8 +150,11 @@ function creatorRacePage(owner, campaign, standings, viewer, now, path) {
 }
 
 function publicRacePage({ title, description, now, start, end, inProgress, rows, member, ranked, wager,
-  prize, picker = '', next = '/en/race', status = '', switcher = '' }) {
+  prize, picker = '', next = '/en/race', status = '', switcher = '', wagerSettings = {} }) {
   const personalRank = member ? ranked.findIndex(entry => entry?.id === member.id) : -1;
+  const bandOverrides = Object.entries(adjustableWagerGames).flatMap(([game, label]) =>
+    wagerBands.filter(band => wagerSettings[game]?.rates[band.key] != null)
+      .map(band => `<li>${label} · ${band.label} · ${wagerSettings[game].rates[band.key]}% of the stake</li>`));
   return `<main class="td-race">
     ${switcher}
     <header class="td-race-hero">
@@ -178,8 +182,10 @@ function publicRacePage({ title, description, now, start, end, inProgress, rows,
     <details id="race-rules" class="td-race-rules">
       <summary>How wagering counts</summary>
       <div><p>Standings are based on qualifying cash wagers settled during the race. Admin and streamer accounts are ineligible. Race prizes require 5× qualifying wagering before withdrawal.</p>
-      <dl>${Object.entries(gameRates).filter(([name]) => name !== 'upgrader').map(([name, rate]) => `<div><dt>${name[0].toUpperCase() + name.slice(1)}</dt><dd>${rate}%</dd></div>`).join('')}</dl>
-      <h3>Low targets and cash-outs</h3>
+      <dl>${Object.entries(gameRates).filter(([name]) => name !== 'upgrader' || wagerSettings.upgrader).map(([name, rate]) => `<div><dt>${adjustableWagerGames[name] ?? (name === 'packs' ? 'Mystery Boxes' : 'Case Battles')}</dt><dd>${wagerSettings[name]?.rates.base ?? rate}%</dd></div>`).join('')}</dl>
+      ${bandOverrides.length ? `<h3>Multiplier rates</h3><p>These percentages apply within the listed bands.</p><ul>${bandOverrides.join('')}</ul>` : ''}
+      <h3>Built-in low-target and cashout rules</h3>
+      ${Object.values(wagerSettings).some(({ rates }) => rates.base != null || Object.values(rates).some(rate => rate != null)) ? '<p>Games use these built-in rules wherever a custom rate does not apply.</p>' : ''}
       <p>Limbo counts ${limboLowTarget.rate}% of the stake below ${(limboLowTarget.threshold / 100).toFixed(2)}× and ${gameRates.limbo}% at or above it.</p>
       <p>For other games, use the first row that covers a target or cash-out below 1.95×. At 1.95× or higher, the usual game rate applies.</p>
       <ul>${lowBands.map(([limit, rate]) => `<li>Up to ${(limit / 100).toFixed(2)}× counts at ${rate}% of the usual rate.</li>`).join('')}</ul>

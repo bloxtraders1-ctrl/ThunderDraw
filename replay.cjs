@@ -207,12 +207,12 @@ const rewardsEpoch = initializeClock(rewardsClockFile);
 const rewardPacks = rewardPackLadder(catalog).map(withFreePackOdds);
 const openRequestId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const canRankInRace = (account, wallet) => !isAdmin(account, profiles.list) && accountRole(wallet) !== 'streamer';
-const raceEntries = (publicView = false) => profiles.list().map(account => {
+const raceEntries = (publicView = false, onBetForAccount) => profiles.list().map(account => {
   const wallet = readLocalWallet(accountWalletPath(account.id));
   return {
     ...account, name: publicView && account.privateProfile ? 'Private player' : account.name,
     raceEligible: canRankInRace(account, wallet),
-    wallet: cashStatsWallet(wallet, account, 0)
+    wallet: cashStatsWallet(wallet, account, 0, onBetForAccount?.(account))
   };
 });
 const readRaceJournal = file => readLocalWallet(file)[file === monthlyRaceFile ? 'months' : 'weeks'] || {};
@@ -259,12 +259,12 @@ function cashAction(account, wallet, game, id, settings) {
     signature: JSON.stringify(settings), maxStake, dailyStake };
 }
 
-function cashStatsWallet(wallet, account, cutoff = 0) {
+function cashStatsWallet(wallet, account, cutoff = 0, onBet) {
   if (!hostedDemoOnly) return wallet;
   if (!cashLedger) return { ...wallet, cashWalletUnavailable: true, balanceCents: 0,
     wageredExactCents: '0', raceWeeks: {}, raceMonths: {}, chatPlayHistory: undefined, chatPlayStats: undefined };
   const activity = cashActivityView(cashLedger.activityRows(account.id), wagering.wagerCredit,
-    cashGames.houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff);
+    cashGames.houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff, onBet);
   const funds = cashLedger.balance(account.id);
   return { ...wallet, ...activity, balanceCents: funds.available, cashWalletUnavailable: false,
     cashStats: { ...activity.cashStats, ...cashLedger.paymentTotals(account.id),
@@ -1147,6 +1147,7 @@ const localAssets = {
   '/_local/race.js':['product/race.js','application/javascript'],
   '/_local/race-banner.svg':['product/race-banner.svg','image/svg+xml'],
   '/_local/admin.css':['product/admin.css','text/css'],
+  '/_local/admin-wagers.css':['product/admin-wagers.css','text/css'],
   '/_local/payment-copy.js':['product/payment-copy.js','application/javascript'],
   '/_local/wallet.js':['product/wallet.js','application/javascript'],
   '/_local/wallet.css':['product/wallet.css','text/css'],
@@ -1567,10 +1568,25 @@ const server = http.createServer(async (req,res) => {
               wallet: cashLedger.balance(requester.id).available, moved: params.get('reserve') === 'updated' } : null) : '' };
         const promoCodes = params.get('tab') === 'promo-codes'
           ? promoAdminPage(cashLedger?.listPromos(), adminRoute) : '';
+        const tab = params.get('tab');
+        const member = params.get('member');
+        const recentBets = [];
+        const entries = raceEntries(false, tab === 'bets' || (tab === 'users' && member) ? account => {
+          if (member && account.id !== member) return undefined;
+          return bet => {
+            if (recentBets.length === 50 && bet.date < recentBets.at(-1).date) return;
+            const index = recentBets.findIndex(row => row.date <= bet.date);
+            recentBets.splice(index < 0 ? recentBets.length : index, 0, { ...bet, account });
+            if (recentBets.length > 50) recentBets.pop();
+          };
+        } : undefined);
+        const adjustments = !tab || tab === 'activity' || tab === 'overview' ? cashLedger?.balanceAdjustments() ?? [] : [];
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
-          adminPage(raceEntries(), { actor: requester.id, params, error, raceJournal, race, cashQueue, promoCodes,
+          adminPage(entries, { actor: requester.id, params, error, raceJournal, race, cashQueue, promoCodes, recentBets, adjustments,
+            mayAdjustCash: Boolean(cashLedger && requester.id === cashTreasuryId),
+            wagerSettings: tab === 'wager-rates' ? cashLedger?.wagerRates() : undefined,
             waitingBattles: localBattles.list().filter(waitingBattle).length, depositsConfig: depositSettings() }), '',
-          '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
+          '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/admin-wagers.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
           .replace('<body>', '<body data-td-site>'));
       };
       if (!adminMatch[1]) return renderAdmin(200, url.searchParams);
@@ -1637,6 +1653,50 @@ const server = http.createServer(async (req,res) => {
         }
         return req.headers.accept === 'application/json'
           ? json(result) : redirectTo(res, adminRoute + '?tab=cashier&reserve=updated');
+      }
+      if (operation === 'save-wager-rates') {
+        const params = new URLSearchParams({ tab: 'wager-rates' });
+        const wantsJSON = req.headers.accept === 'application/json';
+        const fail = (status, message) => wantsJSON ? send(status, 'application/json', JSON.stringify({ message }))
+          : renderAdmin(status, params, message);
+        if (!cashLedger) return fail(403, 'Cash wager settings are unavailable.');
+        const game = fields.get('game');
+        if (!Object.hasOwn(wagering.adjustableWagerGames, game)) return fail(400, 'Choose an editable game.');
+        const rates = Object.fromEntries(wagering.wagerRateKeys(game).map(key => {
+          const [input] = fields.getAll(key);
+          const value = input?.trim();
+          const parsed = value === '' ? null : /^\d{1,3}$/.test(value ?? '') ? Number(value) : NaN;
+          return [key, fields.getAll(key).length === 1 ? parsed : NaN];
+        }));
+        try { cashLedger.setWagerRates({ game, actor: requester.id, rates }); }
+        catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return fail(400, error.message);
+        }
+        params.set('saved', operation);
+        return wantsJSON ? json({ game, rates }) : redirectTo(res, adminRoute + '?' + params);
+      }
+      if (operation === 'cash-adjust') {
+        const target = fields.get('member');
+        const params = new URLSearchParams({ tab: 'users', member: target ?? '' });
+        const wantsJSON = req.headers.accept === 'application/json';
+        const fail = (status, message) => wantsJSON ? send(status, 'application/json', JSON.stringify({ message }))
+          : renderAdmin(status, params, message);
+        if (!cashLedger || requester.id !== cashTreasuryId) return fail(403, 'Only the configured reserve operator can edit cash balances.');
+        if (!/^[a-f0-9]{64}$/.test(target ?? '') || !profiles.get(target)) return fail(400, 'Choose an existing account.');
+        const mode = fields.get('mode');
+        let result;
+        try {
+          result = cashLedger.adjustCashBalance({ id: fields.get('requestId'), actor: requester.id, account: target,
+            mode, amount: parseDollars(fields.get('amount'), mode === 'adjust'), expected: /^\d+$/.test(fields.get('expected') ?? '') ? Number(fields.get('expected')) : null,
+            reason: fields.get('reason')?.trim() });
+        } catch (error) {
+          if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+          return fail(409, error.message);
+        }
+        if (wantsJSON) return json({ saved: true, ...result });
+        params.set('saved', operation);
+        return redirectTo(res, adminRoute + '?' + params);
       }
       if (hostedDemoOnly && ['adjust', 'pay-race-prize', 'creator-campaign-settle'].includes(operation)) {
         return send(403, 'application/json', '{"message":"Balance credits are unavailable."}');
@@ -2041,7 +2101,7 @@ const server = http.createServer(async (req,res) => {
       const wallet = account ? readLocalWallet(walletPath) : {};
       return send(200, 'text/html; charset=utf-8', documentPage('VIP Club',
         vipPage(account, wallet, { claimed: url.searchParams.get('claimed'), dailyPacks: rewardPacks,
-          depositApproved: account && hasVipDeposit(wallet, account.id) }), 'data-td-vip-page',
+          depositApproved: account && hasVipDeposit(wallet, account.id), wagerSettings: cashLedger?.wagerRates() }), 'data-td-vip-page',
         '<link rel="stylesheet" href="/_local/vip.css"><script defer src="/_local/vip.js"></script>'));
     }
     if (route === '/auth/vip-lossback' && req.method === 'POST') {
@@ -2062,7 +2122,7 @@ const server = http.createServer(async (req,res) => {
       const race = raceConfig(url.searchParams.get('period'));
       return send(200, 'text/html; charset=utf-8', documentPage(race.monthly ? 'Monthly Race' : 'Weekly Race',
         racePage(raceEntries(true), readRaceJournal(race.monthly ? monthlyRaceFile : raceFile), {
-          ...race, week: url.searchParams.get('week'), now: Date.now(), accountId: account?.id
+          ...race, week: url.searchParams.get('week'), now: Date.now(), accountId: account?.id, wagerSettings: cashLedger?.wagerRates()
         }), '',
         raceAssets));
     }
@@ -3155,12 +3215,12 @@ const server = http.createServer(async (req,res) => {
         if (hold) return send(hold.status, 'application/json', JSON.stringify({ message: hold.error }));
         try {
           const options = cashAction(account, wallet, 'upgrader', id, { target: target.id, stake });
-          const result = cashLedger.playGame(options, () => ({ stake, maximum: target.cents }), () => {
+          const result = cashLedger.playGame(options, () => ({ stake, maximum: target.cents }), (_, { rates }) => {
             const rng = cashRng('upgrader');
             const ticket = rng.integer(rollRange);
             const won = ticket < winningTickets;
             return { payout: won ? target.cents : 0, result: { target, ticket, rollRange, winningTickets, won, fairness: rng.proof() },
-              qualifying: wagering.wagerCredit('upgrader', stake, Math.floor(target.cents * 100 / stake)) };
+              qualifying: wagering.wagerCredit('upgrader', stake, Math.floor(target.cents * 100 / stake), { rates }) };
           });
           return json({ ...result, cashBalanceCents: result.balanceCents });
         } catch (error) {

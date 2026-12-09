@@ -7,7 +7,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { normalizedQuote, verifyCashTransfer, rails } = require('./cash-chain.cjs');
 const { validPaymentNetwork } = require('./wallet-deposit.cjs');
 const { transactionReference, validDestination } = require('./crypto-details.cjs');
-const { minDeposit, minWithdrawal, minTip, wagerCredit, dollars, requirements } = require('./wager-policy.cjs');
+const { minDeposit, minWithdrawal, minTip, wagerCredit, adjustableWagerGames, wagerRateKeys, dollars, requirements } = require('./wager-policy.cjs');
 
 const accountPattern = /^[a-f0-9]{64}$/;
 const orderPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -59,6 +59,9 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       chain_key TEXT UNIQUE,
       confirmed_at INTEGER
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_wager_rates (
+      game TEXT PRIMARY KEY, rates TEXT NOT NULL, actor TEXT NOT NULL, updated_at INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_reserve_transfers (
       id TEXT PRIMARY KEY,
       operator TEXT NOT NULL,
@@ -66,6 +69,12 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       cents INTEGER NOT NULL CHECK(cents > 0),
       created_at INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_admin_balance_adjustments (
+      id TEXT PRIMARY KEY, actor TEXT NOT NULL, account TEXT NOT NULL,
+      mode TEXT NOT NULL CHECK(mode IN ('set', 'adjust')), amount INTEGER NOT NULL, reason TEXT NOT NULL,
+      before_cents INTEGER NOT NULL, after_cents INTEGER NOT NULL, created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cash_admin_balance_date ON cash_admin_balance_adjustments(created_at);
     CREATE TABLE IF NOT EXISTS cash_promo_codes (
       code TEXT PRIMARY KEY,
       cents INTEGER NOT NULL CHECK(cents > 0),
@@ -204,6 +213,20 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     PRAGMA foreign_keys = ON;
   `);
   const selectBalance = db.prepare('SELECT available, reserved FROM cash_balances WHERE account = ?');
+  const selectWagerRates = db.prepare('SELECT rates FROM cash_wager_rates WHERE game = ?');
+  const listWagerRates = db.prepare('SELECT game, rates, actor, updated_at FROM cash_wager_rates');
+  const writeWagerRates = db.prepare(`INSERT INTO cash_wager_rates VALUES (?, ?, ?, ?)
+    ON CONFLICT(game) DO UPDATE SET rates=excluded.rates, actor=excluded.actor, updated_at=excluded.updated_at`);
+  const getWagerRates = game => JSON.parse(selectWagerRates.get(game)?.rates ?? 'null');
+  function setWagerRates({ game, actor, rates }) {
+    ensure(Object.hasOwn(adjustableWagerGames, game) && accountPattern.test(actor), 'This game does not have editable wager rates.');
+    const keys = wagerRateKeys(game);
+    ensure(Object.keys(rates).length === keys.length && keys.every(key =>
+      Object.hasOwn(rates, key) && (rates[key] === null || Number.isInteger(rates[key]) && rates[key] >= 0 && rates[key] <= 100)),
+    'Enter a whole percentage from 0 to 100, or leave the field blank.');
+    writeWagerRates.run(game, JSON.stringify(rates), actor, now());
+    return rates;
+  }
   const getReserveTransfer = db.prepare('SELECT * FROM cash_reserve_transfers WHERE id = ?');
   const addReserveTransfer = db.prepare('INSERT INTO cash_reserve_transfers VALUES (?, ?, ?, ?, ?)');
   const writeBalance = db.prepare(`INSERT INTO cash_balances VALUES (?, ?, ?)
@@ -266,6 +289,9 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       return true;
     });
   }
+  const getBalanceAdjustment = db.prepare('SELECT * FROM cash_admin_balance_adjustments WHERE id = ?');
+  const addBalanceAdjustment = db.prepare('INSERT INTO cash_admin_balance_adjustments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const listBalanceAdjustments = db.prepare('SELECT * FROM cash_admin_balance_adjustments ORDER BY created_at DESC, rowid DESC LIMIT 100');
   const getPromo = db.prepare('SELECT * FROM cash_promo_codes WHERE code = ?');
   const insertPromo = db.prepare('INSERT INTO cash_promo_codes VALUES (?, ?, ?, ?, ?, ?, NULL)');
   const disablePromo = db.prepare('UPDATE cash_promo_codes SET disabled_at = COALESCE(disabled_at, ?) WHERE code = ?');
@@ -494,6 +520,33 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     });
   }
 
+  function adjustCashBalance({ id, actor, account, mode, amount, expected, reason }) {
+    ensure(orderPattern.test(id || '') && accountPattern.test(actor || '') && accountPattern.test(account || '') &&
+      account !== gameReserveAccount && account !== rainEscrowAccount, 'Choose an existing cash account and refresh the form.');
+    ensure(Number.isSafeInteger(amount) && (mode === 'set' ? amount >= 0 : mode === 'adjust' && amount !== 0),
+      'Enter a valid balance or a nonzero adjustment.');
+    ensure(typeof reason === 'string' && reason.length >= 3 && reason.length <= 160, 'Add a reason between 3 and 160 characters.');
+    return atomic(() => {
+      const prior = getBalanceAdjustment.get(id);
+      if (prior) {
+        ensure(prior.actor === actor && prior.account === account && prior.mode === mode && prior.amount === amount &&
+          prior.reason === reason, 'This request was already used. Reload the user page.');
+        return { replayed: true };
+      }
+      const funds = balance(account);
+      if (mode === 'set') ensure(funds.available === expected, 'The available balance changed. Review the new balance and try again.');
+      const after = mode === 'set' ? amount : funds.available + amount;
+      ensure(Number.isSafeInteger(after) && after >= 0, 'The adjustment would put the available balance out of range.');
+      const reserve = balance(gameReserveAccount);
+      const reserveAfter = reserve.available - (after - funds.available);
+      ensure(Number.isSafeInteger(reserveAfter) && reserveAfter >= 0, 'The available game reserve cannot cover this adjustment.');
+      writeBalance.run(account, after, funds.reserved);
+      writeBalance.run(gameReserveAccount, reserveAfter, reserve.reserved);
+      addBalanceAdjustment.run(id, actor, account, mode, amount, reason, funds.available, after, now());
+      return { replayed: false };
+    });
+  }
+
   function moveGameReserve({ id, operator, direction, cents }) {
     ensure(orderPattern.test(id || '') && operator !== gameReserveAccount, 'Invalid reserve request.');
     ensure(['fund', 'release'].includes(direction) && Number.isSafeInteger(cents) && cents > 0, 'Enter a valid reserve amount.');
@@ -698,10 +751,9 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       const playerAfter = availableAfterStake + payout;
       writeBalance.run(account, playerAfter, funds.reserved);
       writeBalance.run(treasury, treasuryAfterStake - payout, reserve.reserved);
-      const qualifying = wagerCredit(game, stake, multiplier);
+      const qualifying = wagerCredit(game, stake, multiplier, { rates: getWagerRates(game) });
       advanceBonus(account, qualifying);
-      // Preserve the credit applied at settlement when historical Limbo receipts are projected.
-      const receipt = game === 'limbo' ? { ...result, qualifyingWagerCents: qualifying } : result;
+      const receipt = { ...result, qualifyingWagerCents: qualifying };
       addPlay.run(account, id, game, treasury, stake, payout, maxPayout, signature, JSON.stringify(receipt), date);
       return { ...receipt, balanceCents: playerAfter };
     });
@@ -753,7 +805,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       }
       ensure(Number.isSafeInteger(playerAfterStake + maximum), 'The maximum payout would exceed the wallet limit.');
       const { result, payout, liability = 0, remember = false, qualifying = 0, commission } =
-        apply(state, { stake, held, maximum, date, balance: funds.available });
+        apply(state, { stake, held, maximum, date, balance: funds.available, rates: getWagerRates(game) });
       ensure(Number.isSafeInteger(payout) && payout >= 0 && Number.isSafeInteger(liability) && liability >= 0 &&
         payout + liability <= maximum, 'Invalid game settlement.');
       ensure(remember || liability === 0, 'An active game must retain its payout reserve.');
@@ -770,7 +822,8 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       writeBalance.run(reserveId, reserveWithHold - payout - fee - liability, reserve.reserved);
       if (remember) writeGameState.run(account, game, reserveId, liability, JSON.stringify(state));
       advanceBonus(account, qualifying);
-      writeGameAction.run(account, id, game, reserveId, stake, payout, signature, JSON.stringify(result), date);
+      const receipt = { ...result, qualifyingWagerCents: qualifying };
+      writeGameAction.run(account, id, game, reserveId, stake, payout, signature, JSON.stringify(receipt), date);
       return { ...result, balanceCents: playerAfter };
     });
   }
@@ -819,7 +872,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     issue, confirm, cancel, balance, order: id => selectOrder.get(id),
     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
-    pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress, moveGameReserve,
+    pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress, moveGameReserve, adjustCashBalance,
+    balanceAdjustments: () => listBalanceAdjustments.all(), setWagerRates,
+    wagerRates: () => Object.fromEntries(listWagerRates.all().map(row =>
+      [row.game, { ...row, rates: JSON.parse(row.rates) }])),
     managePromo, redeemPromo, debitRainTip, settleRainDrop, listPromos: () => listPromos.all(),
     promoHistory: account => listPromoClaims.all(account), transferTip,
     tipHistory: account => listTips.all(account, account),

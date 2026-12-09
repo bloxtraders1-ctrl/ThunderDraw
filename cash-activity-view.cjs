@@ -1,14 +1,15 @@
 'use strict';
 
 // Read-only projections of cash receipts. Never write a projected wallet back to disk.
-function cashActivityView(rows, wagerCredit, houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff = 0) {
+function cashActivityView(rows, wagerCredit, houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff = 0, onBet) {
   const view = { cashStats: { stakes: 0, packs: 0, battles: 0, originals: 0, incomplete: 0 },
     raceWeeks: {}, raceMonths: {}, chatPlayHistory: { bets: 0, bestProfit: null, games: {} },
     chatPlayStats: undefined };
   const pending = new Map();
   let qualified = 0n;
-  function settled(game, stake, payout, date, credit) {
+  function settled(game, stake, payout, date, credit, id, target) {
     if (date < cutoff) return;
+    if (stake > 0 && onBet) onBet({ game, stake, payout, date, credit, id, target });
     if (!Number.isSafeInteger(credit) || credit < 0) {
       view.cashStats.incomplete++;
     } else {
@@ -33,14 +34,17 @@ function cashActivityView(rows, wagerCredit, houseQualifying, trackRaceStake, ra
       const label = game === 'battle' ? 'battles' : game;
       let credit;
       try {
-        if (game === 'limbo' && !Number.isSafeInteger(signature.target)) throw Error('Missing target');
-        if (game === 'upgrader' && (!Number.isSafeInteger(result.target?.cents) || row.stake <= 0)) throw Error('Missing quote');
-        const multiplier = game === 'limbo' ? signature.target : game === 'upgrader'
-          ? Math.floor(result.target.cents * 100 / row.stake) : undefined;
-        credit = game === 'limbo' && Number.isSafeInteger(result.qualifyingWagerCents)
-          ? result.qualifyingWagerCents : wagerCredit(label, row.stake, multiplier, { legacyLimbo: game === 'limbo' });
+        if (Number.isSafeInteger(result.qualifyingWagerCents)) {
+          credit = result.qualifyingWagerCents;
+        } else {
+          if (game === 'limbo' && !Number.isSafeInteger(signature.target)) throw Error('Missing target');
+          if (game === 'upgrader' && (!Number.isSafeInteger(result.target?.cents) || row.stake <= 0)) throw Error('Missing quote');
+          const multiplier = game === 'limbo' ? signature.target : game === 'upgrader'
+            ? Math.floor(result.target.cents * 100 / row.stake) : undefined;
+          credit = wagerCredit(label, row.stake, multiplier, { legacyLimbo: game === 'limbo' });
+        }
       } catch {}
-      settled(label, row.stake, row.payout, row.created_at, credit);
+      settled(label, row.stake, row.payout, row.created_at, credit, row.id, game === 'limbo' ? signature.target : undefined);
       continue;
     }
     const round = result.round;
@@ -58,10 +62,10 @@ function cashActivityView(rows, wagerCredit, houseQualifying, trackRaceStake, ra
     totals.done = true;
     let credit;
     try {
-      credit = game === 'coinflip' ? wagerCredit(game, totals.stake) :
-        houseQualifying(game, round, totals.stake);
+      credit = Number.isSafeInteger(result.qualifyingWagerCents) ? result.qualifyingWagerCents
+        : game === 'coinflip' ? wagerCredit(game, totals.stake) : houseQualifying(game, round, totals.stake);
     } catch {}
-    settled(game, totals.stake, totals.payout, row.created_at, credit);
+    settled(game, totals.stake, totals.payout, row.created_at, credit, round.id);
   }
   view.wageredExactCents = qualified.toString();
   view.totalWageredCents = Number(qualified);
