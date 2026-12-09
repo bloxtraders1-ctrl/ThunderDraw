@@ -1,2 +1,2 @@
 'use strict';
-module.exports = { termsVersion: '2026-12-08-staging-v2' };
+module.exports = { termsVersion: '2026-12-09-staging-v3' };
