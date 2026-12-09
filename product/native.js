@@ -1,42 +1,123 @@
 'use strict';
 const lobbyModes = document.getElementById('td-lobby-modes');
-const localModes = lobbyModes ? JSON.parse(lobbyModes.textContent) : {};
+let waitingRooms;
+let waitingPanel;
+let waitingSort = 0;
+let joiningRoom = false;
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 
-function polishBattleRows() {
-  for (const info of document.querySelectorAll('[data-testid="battle-list-left-column"]')) {
-    const row = info.closest('a');
-    if (!row) continue;
-    const settings = localModes[row.pathname.split('/').pop()];
-    if (settings) {
-      row.dataset.tdLocalBattle = settings.mode;
-      row.toggleAttribute('data-td-crazy', settings.inverted);
-      for (const nativeMode of row.querySelectorAll('[data-testid="battle-list-mode-label"]')) nativeMode.dataset.tdNativeMode = '';
-      if (!info.querySelector('.td-battle-mode')) {
-        const label = document.createElement('span');
-        label.className = 'td-battle-mode';
-        label.textContent = [settings.mode, settings.funded && settings.funded + '% funded',
-          settings.inverted && 'Crazy', settings.lastChance && 'Last Chance']
-          .filter(Boolean).join(' · ');
-        info.prepend(label);
-      }
-      if (!settings.finished) {
-        const action = row.querySelector('[data-testid="battle-list-action-column"] > div:last-child > span');
-        if (action && !action.querySelector('.td-open-label')) {
-          const label = document.createElement('span');
-          label.className = 'td-open-label';
-          label.textContent = 'Open lobby';
-          action.append(label);
+function lobbyElement(tag, className, value) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (value) node.textContent = value;
+  return node;
+}
+
+function paintWaitingRooms() {
+  if (!waitingPanel?.isConnected || joiningRoom) return;
+  const status = lobbyElement('p', 'td-waiting-status');
+  status.setAttribute('role', 'status');
+  const rooms = waitingRooms?.filter(room => waitingSort !== 2 || room.streamer);
+  if (!rooms?.length) {
+    status.textContent = rooms ? 'No waiting battles.' : 'Loading waiting battles…';
+    waitingPanel.replaceChildren(status);
+    return;
+  }
+  if (waitingSort === 1) rooms.sort((a, b) => b.entry - a.entry);
+  const cards = rooms.map(room => {
+    const card = lobbyElement('article', 'td-waiting-card');
+    const label = lobbyElement('div', 'td-waiting-details');
+    label.append(lobbyElement('strong', '', room.mode + ' · ' + room.format),
+      lobbyElement('span', '', room.owner), lobbyElement('span', '', usd.format(room.entry / 100) + ' per seat'));
+    const packs = lobbyElement('div', 'td-waiting-lineup');
+    for (const pack of room.packs) {
+      const cover = lobbyElement('img', '');
+      cover.src = pack.cover;
+      cover.alt = pack.name;
+      cover.loading = 'lazy';
+      packs.append(cover);
+    }
+    const controls = lobbyElement('div', 'td-waiting-controls');
+    const href = '/en/case-battles/' + room.id;
+    const open = lobbyElement('a', 'td-waiting-action', 'Open lobby');
+    open.href = href;
+    controls.append(lobbyElement('span', '', room.taken + '/' + room.seats + ' seats · ' + room.rounds + (room.rounds === 1 ? ' round' : ' rounds')), open);
+    if (room.canJoin) {
+      const join = lobbyElement('button', 'td-waiting-action td-waiting-join', 'Join battle');
+      join.type = 'button';
+      join.addEventListener('click', async () => {
+        if (joiningRoom) return;
+        join.disabled = joiningRoom = true;
+        status.textContent = '';
+        try {
+          const response = await fetch('/_local/battle/' + room.id + '/join', { method: 'POST' });
+          const result = await response.json();
+          if (!response.ok) throw Error(result.message || 'Unable to join this battle.');
+          location.assign(href);
+        } catch (error) {
+          status.textContent = error.message;
+          join.disabled = joiningRoom = false;
         }
+      });
+      controls.append(join);
+    }
+    card.append(label, packs, controls);
+    return card;
+  });
+  waitingPanel.replaceChildren(status, ...cards);
+}
+
+function mountWaitingRooms() {
+  if (waitingPanel?.isConnected) return;
+  const well = document.querySelector('[data-testid="battle-list-well"]');
+  if (!well) return;
+  waitingPanel = lobbyElement('section', 'td-waiting-rooms');
+  waitingPanel.setAttribute('aria-label', 'Waiting battles');
+  well.after(waitingPanel);
+  paintWaitingRooms();
+}
+
+async function refreshWaitingRooms() {
+  try {
+    if (!document.hidden && !joiningRoom) {
+      const response = await fetch('/api/battles/waiting', { cache: 'no-store' });
+      if (!response.ok) throw Error('Could not load waiting battles.');
+      const { rooms } = await response.json();
+      if (JSON.stringify(waitingRooms) !== JSON.stringify(rooms)) {
+        waitingRooms = rooms;
+        paintWaitingRooms();
       }
     }
-    for (const cover of row.querySelectorAll('img[src*="/_local/assets/"]')) {
-      cover.closest('.col-span-2')?.classList.add('td-battle-lineup');
-    }
+  } catch {
+    if (!waitingRooms && waitingPanel?.isConnected) waitingPanel.firstElementChild.textContent = 'Could not load waiting battles. Retrying…';
+  } finally {
+    setTimeout(refreshWaitingRooms, 3000);
   }
 }
 
+if (lobbyModes) {
+  document.body.classList.add('td-live-lobby');
+  document.addEventListener('click', event => {
+    const sort = event.target.closest('[data-testid="battle-list-sort"] button');
+    if (!sort) return;
+    waitingSort = Array.from(sort.parentElement.querySelectorAll('button')).indexOf(sort);
+    paintWaitingRooms();
+  });
+  void refreshWaitingRooms();
+}
+
 function nativeLinks() {
-  if (lobbyModes) polishBattleRows();
+  if (lobbyModes) mountWaitingRooms();
+  if (/^\/en\/mystery-boxes(?:\/|$)/.test(location.pathname)) {
+    document.querySelectorAll('a[href], button').forEach(control => {
+      const customBox = /^create (?:a |your )?(?:custom )?(?:box|case)$/i.test(control.textContent.trim());
+      const customLink = control instanceof HTMLAnchorElement && /\/mystery-boxes\/create(?:\.html)?\/?$/.test(control.pathname);
+      if (!control.hidden && (customLink || customBox)) {
+        control.hidden = true;
+        control.style.setProperty('display', 'none', 'important');
+      }
+    });
+  }
   document.querySelectorAll('img:not([data-td-checked])').forEach(img=>{
     img.dataset.tdChecked='true';
     const src=decodeURIComponent(img.getAttribute('src')||'');

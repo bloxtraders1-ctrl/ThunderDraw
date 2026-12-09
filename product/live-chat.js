@@ -77,7 +77,7 @@
         <h3 id="td-chat-eligibility-title">Chat and Rain eligibility</h3>
         <dl class="td-chat-rules-access">
           <div><dt>Suggest a battle</dt><dd>Wager <strong class="td-chat-money">$125</strong> in the past 7 days.</dd></div>
-          <div><dt>Join Chat Rain</dt><dd>A <strong class="td-chat-money">$2.50</strong> drop runs every 30 minutes. Join in the last two minutes. After joining, you can close chat. Requires <strong class="td-chat-money">$2</strong> in approved deposits and <strong class="td-chat-money">$125</strong> in qualifying wagers in the past 7 days.</dd></div>
+          <div><dt>Join Chat Rain</dt><dd>A <strong class="td-chat-money">$2.50</strong> drop runs every 30 minutes. Join in the last two minutes. After joining, you can close chat. Requires <strong class="td-chat-money">$250</strong> wagered in the past 30 days.</dd></div>
           <div><dt>Tip Rain</dt><dd>Use <code>/tiprain 1.00</code> to add at least <strong class="td-chat-money">$1</strong> to the next pool. Tips carry over if nobody qualifies for a drop.</dd></div>
           <div><dt>Tip a player</dt><dd>Use <code>/tip @username 1.00</code> to send at least <strong class="td-chat-money">$1</strong> to another player.</dd></div>
         </dl>
@@ -235,19 +235,20 @@
   }
 
   function updateJoin() {
-    const ready = Boolean(eligibility && !eligibility.rainDepositLeft && !eligibility.rainWagerLeft);
+    const ready = Boolean(eligibility && !eligibility.rainWagerLeft);
     const now = Date.now();
-    const open = connected && now >= rainOpensAt && now < nextRainAt;
-    const visibilityChanged = rain.hidden === open;
+    const scheduled = connected && now < nextRainAt;
+    const open = scheduled && now >= rainOpensAt;
+    const visibilityChanged = rain.hidden === scheduled;
     const pinned = visibilityChanged && atEnd();
-    rain.hidden = !open;
+    rain.hidden = !scheduled;
     joinButton.hidden = !open;
     joinButton.disabled = !open || !ready || joined || joining;
     joinButton.textContent = joined ? 'Joined Rain' : joining ? 'Joining…' : 'Join Rain';
     joinButton.dataset.joined = String(joined);
     rainAccess.hidden = ready && !joined;
     if (ready && joined && rainAccess.textContent !== 'You can close chat') rainAccess.textContent = 'You can close chat';
-    if (open) {
+    if (scheduled) {
       const remaining = Math.ceil((nextRainAt - now) / 1000);
       const minutes = Math.floor(remaining / 60);
       const seconds = remaining % 60;
@@ -271,7 +272,6 @@
       rainAccess.textContent = 'Sign in to check eligibility.';
     } else {
       const remaining = [
-        current.rainDepositLeft && money(current.rainDepositLeft) + ' deposit',
         current.rainWagerLeft && money(current.rainWagerLeft) + ' wager'
       ].filter(Boolean);
       rainAccess.replaceChildren(...moneyText(remaining.length ? remaining.join(' + ') + ' left to qualify' : ''));

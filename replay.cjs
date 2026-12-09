@@ -76,7 +76,7 @@ const { escapeHTML } = accountPages;
 const security = require('./profile-security.cjs');
 const { hasPolicy, policyPage } = require('./policies.cjs');
 const fairness = require('./fairness.cjs');
-const { createLiveChat, chatAccess, trackChatWager, chatWagerWindow } = require('./live-chat.cjs');
+const { createLiveChat, chatAccess, trackChatWager, battleWagerWindow, rainWagerWindow } = require('./live-chat.cjs');
 const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('./chat-players.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const cashGames = require('./cash-games.cjs');
@@ -367,6 +367,14 @@ const chatPlayers = createChatPlayers(profiles.list, account => {
     photo: fs.existsSync(path.join(accountsDirectory, account.id + '.avatar')) };
 }, (wallet, account) => cashStatsWallet(wallet, account));
 
+function cashRainOperation(run, temporarilyUnavailable = false) {
+  try { return run(); }
+  catch (error) {
+    if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+    return { error: error.message, ...(temporarilyUnavailable ? {} : { status: 409 }) };
+  }
+}
+
 const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) =>
   updateLocalWallet(accountWalletPath(id), wallet => {
     if ((wallet.lastChatRainAt ?? 0) >= timestamp) return { replayed: true };
@@ -377,8 +385,12 @@ const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) 
     addAccountActivity(wallet, 'Chat Rain', cents);
     return { saved: true };
   }), (id, now) => chatAccess(readLocalWallet(accountWalletPath(id)), now,
-    hostedDemoOnly ? cashLedger?.stakedSince(id, now - chatWagerWindow, now) ?? 0n : undefined),
-  tip => updateLocalWallet(accountWalletPath(tip.account), wallet => {
+    hostedDemoOnly ? cashLedger?.stakedSince(id, now - battleWagerWindow, now) ?? 0n : undefined,
+    hostedDemoOnly ? cashLedger?.stakedSince(id, now - rainWagerWindow, now) ?? 0n : undefined),
+  tip => hostedDemoOnly ? cashRainOperation(() => {
+    const hold = accountHold(readLocalWallet(accountWalletPath(tip.account)));
+    return hold || cashLedger.debitRainTip(tip);
+  }) : updateLocalWallet(accountWalletPath(tip.account), wallet => {
     if (wallet.lastRainTip === tip.id) return { replayed: true };
     const hold = accountHold(wallet) || wagering.withdrawalHold(wallet);
     if (hold) return hold;
@@ -387,10 +399,11 @@ const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) 
     wallet.lastRainTip = tip.id;
     addAccountActivity(wallet, 'Tip to Chat Rain', -tip.cents);
     return { saved: true };
-  }), profiles.list, Date.now(), chatPlayers.present, showHistoryDate);
+  }), profiles.list, Date.now(), chatPlayers.present, showHistoryDate,
+  hostedDemoOnly ? (timestamp, recipients) => cashRainOperation(() => cashLedger.settleRainDrop(timestamp, recipients), true) : undefined);
 
 setInterval(() => {
-  if (hostedDemoOnly) return;
+  if (hostedDemoOnly && !cashLedger) return;
   try { liveChat.tick(); }
   catch (error) { console.error('Chat Rain could not settle:', error.message); }
 }, 1000).unref();
@@ -470,14 +483,26 @@ function settleCashBattle(wallet, room, stake, roll, account) {
   if (room.seats?.length) {
     const seats = [{ account: account.id, seat: 0 }, ...room.seats];
     const signature = JSON.stringify(seats.map(({ account, seat }) => [account, seat]));
-    const terms = cashTerms(stake, localBattles.maximumPool(room), borrow);
+    const pool = localBattles.maximumPool(room);
+    const groups = formats[room.config.format];
+    const teams = groups.map((size, index) => {
+      const first = groups.slice(0, index).reduce((sum, count) => sum + count, 0);
+      return { size, humans: seats.filter(({ seat }) => seat >= first && seat < first + size).length };
+    });
+    // All teams in each format have the same size. Ties can distribute rounding cents across more seats.
+    const maxCashSeats = room.config.mode === 'Share' ? seats.length : Math.max(...teams.map(team => team.humans));
+    const maxSeatPayout = Math.ceil(pool / (room.config.mode === 'Share' ? groups.reduce((total, count) => total + count, 0) : groups[0]));
+    const terms = cashTerms(stake, maxSeatPayout, borrow);
+    const maxCashPool = room.config.mode === 'Jackpot' || room.config.mode === 'Share'
+      ? maxCashSeats * terms.payout
+      : cashTerms(stake, maxCashSeats * maxSeatPayout + seats.length - 1, borrow).payout;
     try {
       const players = seats.map(player => {
         const limits = accountPolicy(readLocalWallet(accountWalletPath(player.account))).limits || {};
         return { ...player, maxStake: limits.maxStake, dailyStake: limits.dailyStake };
       });
       return cashLedger.playMultiplayerBattle({ id: room.id, treasury: cashLedgerModule.gameReserveAccount,
-        players, stake: terms.stake, maximum: terms.payout, signature }, () => {
+        players, stake: terms.stake, maximum: maxCashPool, signature }, () => {
         if (seats.some(player => !profiles.get(player.account) || accountHold(readLocalWallet(accountWalletPath(player.account))))) {
           throw new cashLedgerModule.CashLedgerError('A player is currently unable to enter this battle.');
         }
@@ -784,7 +809,31 @@ const visibleBattles = () => localBattles.list().filter(visibleBattle);
 const publicBattle = room => !room.cancelled && (room.audience ?? 'public') === 'public';
 const waitingBattle = room => !room.result && !room.cancelled &&
   !(room.cashPlay && cashLedger?.hasBattleSettlement(room.ownerId, room.id));
-const lobbyBattles = () => visibleBattles().filter(room => publicBattle(room) && waitingBattle(room));
+const lobbyBattles = () => localBattles.list().filter(room =>
+  !activityReset?.hiddenRooms.has(room.id) && publicBattle(room) && waitingBattle(room));
+
+function waitingBattleCards(account) {
+  const owners = new Map(profiles.list().map(owner => [owner.id, owner]));
+  const streamerRoles = new Map();
+  return lobbyBattles().map(room => {
+    const owner = owners.get(room.ownerId);
+    if (owner && !streamerRoles.has(owner.id)) {
+      streamerRoles.set(owner.id, accountRole(readLocalWallet(accountWalletPath(owner.id))) === 'streamer');
+    }
+    const seats = formats[room.config.format].reduce((total, size) => total + size, 0);
+    const taken = (room.sponsorship ? 0 : 1) + (room.seats?.length ?? 0) + (room.bots?.length ?? 0);
+    const entry = cashTerms(localBattles.entryCost(room), 0, room.borrow ?? 0).stake;
+    return { id: room.id, mode: room.config.mode, format: room.config.format, seats, taken,
+      entry: room.sponsorship?.contribution ?? entry, owner: owner?.privateProfile ? 'Private player' : owner?.name ?? 'Player',
+      streamer: streamerRoles.get(room.ownerId) ?? false,
+      canJoin: Boolean(account && account.id !== room.ownerId && taken < seats && joinableBattle(room) &&
+        !room.seats?.some(player => player.account === account.id)),
+      packs: room.config.ids.slice(0, 5).map(id => {
+        const { name, cover } = displayById.get(String(id));
+        return { name, cover };
+      }), rounds: room.config.ids.length };
+  });
+}
 const utcBattleDay = now => Math.floor(now / 86_400_000);
 const battleOpenError = (message, status = 409) => ({ error: message, status });
 
@@ -912,7 +961,7 @@ const botAvatars = [
 const battleAvatar = seat => '/_local/battle-avatars/' + seat + '.webp';
 function joinableBattle(room) {
   return Boolean(room.ownerId && room.cashPlay && !room.demoOnly && !room.sponsorship && !room.agreement &&
-    !room.result && !room.cancelled && cashGameEnabled('battle'));
+    waitingBattle(room) && cashGameEnabled('battle'));
 }
 
 function roomView(room, account) {
@@ -1388,6 +1437,10 @@ const server = http.createServer(async (req,res) => {
     if (url.origin !== local) return send(400,'text/plain','Invalid request target.');
     route = url.pathname;
 
+    if (/^\/(?:en\/)?mystery-boxes\/create(?:\.html)?\/?$/.test(route) && ['GET', 'HEAD'].includes(req.method)) {
+      if (url.searchParams.has('_rsc') || req.headers.rsc === '1') return send(404, 'text/plain', 'Page not found.');
+      return redirectTo(res, '/en/mystery-boxes');
+    }
     const capturedBattle = route.match(/^\/en\/case-battles\/([a-f0-9-]{36})\/?$/i);
     if ((hostedDemoOnly || launchHistoryStart) && capturedBattle &&
         ['GET', 'HEAD'].includes(req.method) &&
@@ -1724,7 +1777,7 @@ const server = http.createServer(async (req,res) => {
         return reply(result.status || 200, result);
       }
       const message = fields.get('message')?.trim();
-      if (hostedDemoOnly && (fields.get('action') === 'join' || /^\/tiprain(?:\s|$)/i.test(message || ''))) {
+      if (hostedDemoOnly && !cashLedger && (fields.get('action') === 'join' || /^\/tiprain(?:\s|$)/i.test(message || ''))) {
         return reply(403, { message: 'Rain payouts are unavailable.' });
       }
       const result = fields.get('action') === 'join' ? liveChat.join(account, fields.get('dropAt'))
@@ -2745,6 +2798,7 @@ const server = http.createServer(async (req,res) => {
       const [file,type] = localAssets[url.pathname];
       return send(200,type,fs.readFileSync(path.join(__dirname,file)));
     }
+    if (route === '/api/battles/waiting' && req.method === 'GET') return json({ rooms: waitingBattleCards(account) });
     const localApi = url.pathname.match(/^\/_local\/battle\/([a-f0-9-]{36})(?:\/(recreate|cancel|join|leave|bots\/(\d+)))?$/);
     if (localApi) {
       const room = localBattles.find(localApi[1]);
@@ -3053,7 +3107,11 @@ const server = http.createServer(async (req,res) => {
         const percent = fields.get('sponsor') ?? '0';
         if (!/^(?:0|[1-9][0-9]?|100)$/.test(percent)) throw Error('Choose a funding share from 0% to 100%.');
         const setup = localBattles.draft(fields, req.headers['x-local-battle-mode']);
-        const cashRoom = Boolean(creator && cashGameEnabled('battle') && fields.get('playMode') !== 'demo');
+        const demoRequested = fields.get('playMode') === 'demo';
+        const cashRoom = Boolean(creator && cashGameEnabled('battle') && !demoRequested);
+        if (!creator && cashGameEnabled('battle') && !demoRequested && !Number(percent)) {
+          return send(401, 'application/json', '{"message":"Sign in to create a cash battle."}');
+        }
         if (hostedDemoOnly && Number(percent)) throw Error('Funded battle sponsorship is unavailable.');
         if (hostedDemoOnly && !cashRoom && setup.borrow) throw Error('Borrow is available for cash battles.');
         if (Number(percent) && setup.borrow) throw Error('Choose funding or Borrow for this battle.');

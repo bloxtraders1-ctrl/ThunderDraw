@@ -13,10 +13,10 @@ const suggestionInterval = 5 * 60 * 1000;
 const rainInterval = 30 * 60 * 1000;
 const rainJoinWindow = 2 * 60 * 1000;
 const rainCents = 250;
-const rainWagerMinimum = 12500;
-const rainDepositMinimum = 200;
-const rainWindow = 7 * 24 * 60 * 60 * 1000;
+const rainWagerMinimum = 25000;
+const rainWindow = 30 * 24 * 60 * 60 * 1000;
 const battleWagerMinimum = 12500;
+const battleWagerWindow = 7 * 24 * 60 * 60 * 1000;
 
 function legacyWagers(wallet) {
   if (Array.isArray(wallet.referralEvents)) return wallet.referralEvents.map(({ date, cents }) => ({ start: date, date, cents }));
@@ -28,29 +28,29 @@ function trackChatWager(wallet, cents, now) {
   const record = wallet.chatWager ??= { legacy: legacyWagers(wallet), events: [] };
   const cutoff = now - rainWindow;
   record.legacy = record.legacy.filter(entry => entry.start >= cutoff);
-  // Keeping the newest $125 is enough to evaluate every later seven-day window.
+  // Keep enough recent wagers to evaluate each rolling window.
   let kept = cents;
   let first = record.events.length;
-  while (first > 0 && kept < rainWagerMinimum && record.events[first - 1].date >= cutoff) {
+  while (first > 0 && record.events[first - 1].date >= cutoff &&
+      (kept < rainWagerMinimum || record.events[first - 1].date >= now - battleWagerWindow)) {
     first--;
     kept += record.events[first].cents;
   }
   record.events = [...record.events.slice(first), { start: now, date: now, cents }];
 }
 
-function chatAccess(wallet, now, cashStake) {
+function chatAccess(wallet, now, battleCashStake, rainCashStake) {
   const cutoff = now - rainWindow;
   const entries = wallet.chatWager ? [...wallet.chatWager.legacy, ...wallet.chatWager.events] : legacyWagers(wallet);
   const since = Math.max(cutoff, wallet.activityResetAt ?? 0);
   const wager = entries.reduce((sum, { start, date, cents }) =>
     start >= since && date <= now && Number.isSafeInteger(cents) && cents > 0 ? sum + cents : sum, 0);
-  const deposited = (wallet.deposits || []).reduce((sum, { date, cents }) =>
-    date >= cutoff && date <= now && Number.isSafeInteger(cents) && cents > 0 ? sum + cents : sum, 0);
-  const battleStake = cashStake ?? BigInt(wager);
+  const battleStake = battleCashStake ?? BigInt(entries.reduce((sum, { start, date, cents }) =>
+    start >= Math.max(now - battleWagerWindow, since) && date <= now && Number.isSafeInteger(cents) && cents > 0 ? sum + cents : sum, 0));
+  const rainStake = rainCashStake ?? BigInt(wager);
   const battleWagerLeft = battleStake < BigInt(battleWagerMinimum) ? battleWagerMinimum - Number(battleStake) : 0;
-  const rainWagerLeft = Math.max(0, rainWagerMinimum - wager);
-  const rainDepositLeft = Math.max(0, rainDepositMinimum - deposited);
-  return { battleWagerLeft, rainWagerLeft, rainDepositLeft };
+  const rainWagerLeft = rainStake < BigInt(rainWagerMinimum) ? rainWagerMinimum - Number(rainStake) : 0;
+  return { battleWagerLeft, rainWagerLeft, rainDepositLeft: 0 };
 }
 
 const mentionPattern = /(?:^|\s)@(?:"([^"\r\n]+)"|([\p{L}\p{N}_.-]+))/gu;
@@ -58,11 +58,16 @@ const usernameKey = name => name.normalize('NFKC').toLowerCase();
 const displayName = account => account.privateProfile ? 'Private player' : account.name;
 const authorFor = account => ({ author: displayName(account), authorRef: profileKey(account.id) });
 
-function createLiveChat(directory, creditRain, access, debitTip, listAccounts, startedAt = Date.now(), present = messages => messages, showHistoryDate = () => true) {
+function createLiveChat(directory, creditRain, access, debitTip, listAccounts, startedAt = Date.now(), present = messages => messages, showHistoryDate = () => true, payRain) {
   const file = path.join(directory, 'live-chat.json');
   const listeners = new Set();
   let nextRainAt = Math.floor(startedAt / rainInterval) * rainInterval + rainInterval;
-  let pendingRain = read().pendingRain;
+  const savedRain = read();
+  const savedDrop = savedRain.rainEntries?.dropAt;
+  if (Number.isSafeInteger(savedDrop) && savedDrop > 0 && savedDrop <= nextRainAt && savedDrop % rainInterval === 0) {
+    nextRainAt = savedDrop;
+  }
+  let pendingRain = savedRain.pendingRain;
 
   function read() {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -292,7 +297,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     }
     if (!activeAccounts().has(account.id)) return { status: 403, message: 'Open chat before joining Rain.' };
     const eligibility = access(account.id, now);
-    if (eligibility.rainDepositLeft || eligibility.rainWagerLeft) {
+    if (eligibility.rainWagerLeft) {
       return { status: 403, message: 'Complete the Rain requirements to join.', eligibility };
     }
     const room = read();
@@ -319,8 +324,8 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     for (const id of ids) {
       const account = accounts.get(id);
       if (!account) continue;
-      const { rainDepositLeft, rainWagerLeft } = access(account.id, now);
-      if (!rainDepositLeft && !rainWagerLeft) {
+      const { rainWagerLeft } = access(account.id, now);
+      if (!rainWagerLeft) {
         eligible.push({ id, ...authorFor(account) });
       }
     }
@@ -408,8 +413,12 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
   function finishRain() {
     if (!pendingRain) return;
     const { timestamp, recipients } = pendingRain;
-    for (const { id, cents, tips = 0 } of recipients) {
-      if (creditRain(id, cents, timestamp, tips).error) return;
+    if (payRain) {
+      if (payRain(timestamp, recipients).error) return;
+    } else {
+      for (const { id, cents, tips = 0 } of recipients) {
+        if (creditRain(id, cents, timestamp, tips).error) return;
+      }
     }
     const room = read();
     const message = {
@@ -436,7 +445,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     if (finishTip(room).pending) return;
     const timestamp = nextRainAt;
     const tips = room.tipPool ?? 0;
-    const eligible = eligibleAccounts(room, rainCents + tips, now);
+    const eligible = eligibleAccounts(room, rainCents + tips, timestamp);
     if (eligible.length) {
       const count = eligible.length;
       const baseExtra = rainCents % count;
@@ -459,4 +468,4 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
   return { connect, post, join, tip, tipPlayer, remove, tick, suggest, review, accept, setMute, muted, mutedAccounts, messageAuthor };
 }
 
-module.exports = { createLiveChat, chatAccess, trackChatWager, chatWagerWindow: rainWindow };
+module.exports = { createLiveChat, chatAccess, trackChatWager, battleWagerWindow, rainWagerWindow: rainWindow };

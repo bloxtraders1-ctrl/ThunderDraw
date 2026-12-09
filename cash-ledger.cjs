@@ -12,6 +12,7 @@ const { minDeposit, minWithdrawal, minTip, wagerCredit, dollars, requirements } 
 const accountPattern = /^[a-f0-9]{64}$/;
 const orderPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const gameReserveAccount = createHash('sha256').update('ThunderDraw internal game reserve v1').digest('hex');
+const rainEscrowAccount = createHash('sha256').update('ThunderDraw internal rain tip escrow v1').digest('hex');
 const promoCodePattern = /^[A-Z0-9][A-Z0-9_-]{2,31}$/;
 const normalizePromoCode = code => String(code ?? '').trim().toUpperCase();
 const sevenDays = 7 * 24 * 60 * 60 * 1000;
@@ -82,6 +83,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       PRIMARY KEY(code, account)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS cash_promo_claims_account ON cash_promo_claims(account, created_at);
+    CREATE TABLE IF NOT EXISTS cash_rain_tips (
+      id TEXT PRIMARY KEY, account TEXT NOT NULL, cents INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cash_rain_drops (timestamp INTEGER PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS cash_tips (
       sender TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -302,6 +307,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
   const getGameState = db.prepare('SELECT * FROM cash_game_state WHERE account = ? AND game = ?');
   const writeGameState = db.prepare(`INSERT INTO cash_game_state VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(account, game) DO UPDATE SET treasury=excluded.treasury, liability=excluded.liability, state=excluded.state`);
+  const getRainTip = db.prepare('SELECT account, cents FROM cash_rain_tips WHERE id = ?');
+  const addRainTip = db.prepare('INSERT INTO cash_rain_tips VALUES (?, ?, ?)');
+  const getRainDrop = db.prepare('SELECT timestamp FROM cash_rain_drops WHERE timestamp = ?');
+  const addRainDrop = db.prepare('INSERT INTO cash_rain_drops VALUES (?)');
   const writeGameAction = db.prepare('INSERT INTO cash_game_actions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
   function atomic(update) {
@@ -339,6 +348,41 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     writeBalance.run(treasury, reserve.available - cents, reserve.reserved);
     writeBalance.run(account, funds.available + cents, funds.reserved);
     return funds.available + cents;
+  }
+
+  function debitRainTip({ account, id, cents }) {
+    ensure(orderPattern.test(id || '') && Number.isSafeInteger(cents) && cents >= minTip &&
+      account !== gameReserveAccount && account !== rainEscrowAccount, 'Invalid Rain tip.');
+    return atomic(() => {
+      const prior = getRainTip.get(id);
+      if (prior) {
+        ensure(prior.account === account && prior.cents === cents, 'This Rain tip ID was already used.');
+        return { replayed: true };
+      }
+      const funds = balance(account);
+      const escrow = balance(rainEscrowAccount);
+      ensure(!bonusRemaining(account), 'Finish your required wagers before tipping Rain.');
+      ensure(funds.available >= cents && Number.isSafeInteger(escrow.available + cents), 'Your wallet balance cannot cover this Rain tip.');
+      writeBalance.run(account, funds.available - cents, funds.reserved);
+      writeBalance.run(rainEscrowAccount, escrow.available + cents, escrow.reserved);
+      addRainTip.run(id, account, cents);
+      return {};
+    });
+  }
+
+  function settleRainDrop(timestamp, recipients) {
+    return atomic(() => {
+      if (getRainDrop.get(timestamp)) return { replayed: true };
+      for (const { id, cents, tips = 0 } of recipients) {
+        ensure(Number.isSafeInteger(cents) && Number.isSafeInteger(tips) && tips >= 0 && tips <= cents &&
+          Number.isSafeInteger(tips * requirements.tip) && id !== gameReserveAccount && id !== rainEscrowAccount, 'Invalid Rain payout.');
+        const base = cents - tips;
+        if (base) creditPromotion(id, gameReserveAccount, base, 0, 'The game reserve cannot cover Rain.');
+        if (tips) creditPromotion(id, rainEscrowAccount, tips, tips * requirements.tip, 'The cash escrow cannot cover Rain tips.');
+      }
+      addRainDrop.run(timestamp);
+      return {};
+    });
   }
 
   function claimWelcome({ account, requestId, maxPayout }, draw) {
@@ -750,7 +794,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
     pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress, moveGameReserve,
-    managePromo, redeemPromo, listPromos: () => listPromos.all(),
+    managePromo, redeemPromo, debitRainTip, settleRainDrop, listPromos: () => listPromos.all(),
     promoHistory: account => listPromoClaims.all(account), transferTip,
     tipHistory: account => listTips.all(account, account),
     hasApprovedDeposit, claimWelcome,
