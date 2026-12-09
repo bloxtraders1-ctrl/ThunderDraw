@@ -1141,11 +1141,12 @@ async function battleRoom(id) {
   const seatCount = teams.length;
   const sponsorship = battle.sponsorship;
   const freeBattle = battle.freeBattle;
+  const hasHostSeat = !sponsorship && (!freeBattle || freeBattle.hostSeat);
   const lobbyHref = freeBattle ? '/en/case-battles?category=free' : '/en/case-battles';
   let joinedPlayers = new Map((battle.joinedSeats ?? []).map(({ seat, name }) => [seat, name]));
-  const occupied = seat => joinedPlayers.has(seat) || Boolean(result) || (seat === 0 && !sponsorship && !freeBattle) || calledBots.has(seat);
-  const nameOf = seat => seat === 0 && sponsorship && !result ? 'Funded seat' : seat === 0 && !canStart && !freeBattle ? 'Host'
-    : result?.players[seat] ?? joinedPlayers.get(seat) ?? (seat === 0 && !freeBattle ? 'You' : occupied(seat) ? 'Bot ' + seat : 'Open seat');
+  const occupied = seat => joinedPlayers.has(seat) || Boolean(result) || (seat === 0 && hasHostSeat) || calledBots.has(seat);
+  const nameOf = seat => seat === 0 && sponsorship && !result ? 'Funded seat' : seat === 0 && !canStart && hasHostSeat ? freeBattle?.hostName ?? 'Host'
+    : result?.players[seat] ?? joinedPlayers.get(seat) ?? (seat === 0 && hasHostSeat ? 'You' : occupied(seat) ? 'Bot ' + seat : 'Open seat');
   const teamName = team => seatGroups[team] === 1 ? nameOf(teams.indexOf(team)) : 'Team ' + (team + 1);
   const seatStyle = seat => `--seat-color:${accents[teams[seat]]}`;
   const weightedDraw = config.mode === 'Jackpot';
@@ -1426,7 +1427,7 @@ async function battleRoom(id) {
     app.classList.add('is-lobby');
     app.dataset.phase = phase;
     updateRound(0, 'Pack lineup');
-    const ready = result ? seatCount : calledBots.size + joinedPlayers.size + Number(!sponsorship && !freeBattle);
+    const ready = result ? seatCount : calledBots.size + joinedPlayers.size + Number(hasHostSeat);
     lobbyStatus.textContent = battle.cancelled ? 'Battle cancelled' : phase === 'launching' ? 'Battle starting'
       : sponsorship ? 'Funded seat available' : ready === seatCount ? 'All seats ready' : 'Waiting for players';
     readyCount.textContent = ready + ' / ' + seatCount + ' ready';
@@ -1585,7 +1586,7 @@ async function battleRoom(id) {
   };
 
   function lockWaitingControls(locked) {
-    button.disabled = locked || Boolean(freeBattle && (!canStart || joinedPlayers.size !== seatCount));
+    button.disabled = locked || Boolean(freeBattle && (!canStart || joinedPlayers.size + Number(hasHostSeat) !== seatCount));
     stage.querySelectorAll('.call-bot').forEach(action => { action.disabled = locked; });
   }
 

@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { validate, makeBattle, seatCount, speeds, formats } = require('./battle-engine.cjs');
 const fairness = require('./fairness.cjs');
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
+const freeBattleHasHostSeat = room => Boolean(room.freeBattle?.hostSeat);
 
 module.exports = function localBattles(catalog, previousPrices, file = path.join(__dirname, 'local-battles.json')) {
   const hasSavedRooms = fs.existsSync(file);
@@ -91,7 +92,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     if (room.result) return room;
     if (room.cancelled) return { status: 409, error: 'This battle was canceled.' };
     const seats = room.seats ?? [];
-    if (room.freeBattle && seats.length !== seatCount(room.config.format)) {
+    if (room.freeBattle && seats.length + Number(freeBattleHasHostSeat(room)) !== seatCount(room.config.format)) {
       return { status: 409, error: 'Fill every player seat before starting this free battle.' };
     }
     const bots = room.freeBattle ? [] : Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1)
@@ -100,6 +101,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const roll = () => {
       const rng = fairness.open(room.fairnessTicket ?? fairness.commitment('battle'), clientSeed || room.id, Boolean(room.fairnessTicket));
       const occupants = [];
+      if (freeBattleHasHostSeat(room)) occupants[0] = { name: room.freeBattle.hostName };
       for (const player of seats) occupants[player.seat] = player;
       const result = makeBattle(room.config, packs, occupants, rng.integer, divisorForSeat || (() => 1));
       result.fairness = rng.proof();
@@ -143,5 +145,5 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const winners = room.config.mode === 'Share' ? seatCount(room.config.format) : formats[room.config.format][0];
     return Math.ceil(maximumPool(room) / winners);
   }
-  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,maximumPayout,maximumPool,quote,matchesQuote,accept,list:()=>rooms};
+  return {create,draft,fromSetup,save,find,start,callBot,recreate,view,entryCost,maximumPayout,maximumPool,freeBattleHasHostSeat,quote,matchesQuote,accept,list:()=>rooms};
 };

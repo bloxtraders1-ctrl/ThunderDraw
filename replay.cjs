@@ -480,7 +480,8 @@ function settleBattleWallet(walletPath, room, stake, roll, account) {
 
 function settleCashBattle(wallet, room, stake, roll, account) {
   if (room.freeBattle) {
-    const seats = room.seats ?? [];
+    const guests = room.seats ?? [];
+    const seats = localBattles.freeBattleHasHostSeat(room) ? [{ account: account.id, seat: 0 }, ...guests] : guests;
     try {
       return cashLedger.playMultiplayerBattle({ id: room.id, treasury: cashLedgerModule.gameReserveAccount,
         players: seats, stake: 0, maximum: localBattles.maximumPool(room), free: true,
@@ -825,22 +826,24 @@ const visibleBattle = room => !activityReset?.hiddenRooms.has(room.id) && showHi
 const visibleBattles = () => localBattles.list().filter(visibleBattle);
 const publicBattle = room => !room.cancelled && (room.audience ?? 'public') === 'public';
 const battleSettledInLedger = room => {
-  const participant = room.freeBattle ? room.seats?.[0]?.account : room.ownerId;
+  const participant = room.freeBattle && !localBattles.freeBattleHasHostSeat(room) ? room.seats?.[0]?.account : room.ownerId;
   return Boolean(room.cashPlay && participant && cashLedger?.hasBattleSettlement(participant, room.id));
 };
 const waitingBattle = room => !room.result && !room.cancelled && !battleSettledInLedger(room);
-const battleCategories = [['paid', 'Waiting'], ['free', 'Free Battles'], ['completed', 'Completed']];
-const battleCategory = value => value === 'free' || value === 'completed' ? value : 'paid';
+const battleCategories = [['paid', 'Case Battles'], ['free', 'Free Battles']];
+const battleCategory = value => value === 'free' ? 'free' : 'paid';
 const battleCategoryLinks = category => '<nav class="td-battle-categories" aria-label="Battle categories">' +
   battleCategories.map(([key, label]) => '<a href="/en/case-battles' + (key === 'paid' ? '' : '?category=' + key) +
     '"' + (category === key ? ' aria-current="page"' : '') + '>' + label + '</a>').join('') + '</nav>';
 const recentCompletedBattleWindow = 24 * 60 * 60 * 1000;
 
 function publicLobbies(category, now = Date.now()) {
-  if (category !== 'completed') return lobbyBattles().filter(room => Boolean(room.freeBattle) === (category === 'free'));
-  return visibleBattles().filter(room => room.result && publicBattle(room) &&
+  const waiting = lobbyBattles().filter(room => Boolean(room.freeBattle) === (category === 'free'));
+  if (category === 'free') return waiting;
+  const completed = visibleBattles().filter(room => room.result && publicBattle(room) &&
     (!hostedDemoOnly || room.cashPlay) && room.settledAt >= now - recentCompletedBattleWindow && room.settledAt <= now)
     .sort((a, b) => b.settledAt - a.settledAt);
+  return [...waiting, ...completed];
 }
 
 const freeBattleDepositWindow = 24 * 60 * 60 * 1000;
@@ -979,7 +982,7 @@ function joinableBattle(room) {
 
 function battleHasOpenSeat(room) {
   const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
-  return joinableBattle(room) && (room.bots?.length ?? 0) + (room.seats?.length ?? 0) + Number(!room.freeBattle) < count;
+  return joinableBattle(room) && (room.bots?.length ?? 0) + (room.seats?.length ?? 0) + Number(!room.freeBattle || localBattles.freeBattleHasHostSeat(room)) < count;
 }
 
 function viewerHasBattleSeat(room, account) {
@@ -990,7 +993,7 @@ function roomView(room, account) {
   const view = localBattles.view(room);
   const ownsRoom = Boolean(room.ownerId && room.ownerId === account?.id);
   const ownSeat = room.seats?.find(player => player.account === account?.id);
-  const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : (!room.freeBattle && ownsRoom) || Boolean(ownSeat);
+  const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : (ownsRoom && (!room.freeBattle || localBattles.freeBattleHasHostSeat(room))) || Boolean(ownSeat);
   const canJoin = battleHasOpenSeat(room);
   view.joinable = joinableBattle(room);
   view.canJoin = Boolean(account && canJoin && !ownsRoom && !isPlayer);
@@ -1032,6 +1035,39 @@ const packs = packData.map(pack => displayPack({
   id: pack.id, name: pack.name, cover: pack.coverUrl, bean: pack.openingPriceBean,
   category_id: pack.categoryId, volatility: pack.volatility
 }));
+// The captured orders supply popularity and recency metadata. Filters use the local catalog.
+function savedPackOrder(sort) {
+  const params = new URLSearchParams({ search_type: '1', sort_type: sort, type: '1,2' });
+  const digest = createHash('sha256').update(params.toString()).digest('hex');
+  const captureEntry = records['POST https://' + apiHost + '/api/box/list page ' + digest];
+  if (!captureEntry) return [];
+  return JSON.parse(read(captureEntry)).data.filter(item => displayById.has(String(item.id))).map(displayPack);
+}
+const popularPacks = savedPackOrder('1');
+const newestPacks = savedPackOrder('2');
+const packList = popularPacks.length ? popularPacks : packs.map(pack => ({ ...pack, type: 2, status: 1 }));
+
+function listPacks(params) {
+  if (['2', '3'].includes(params.get('search_type'))) return [];
+  const byPrice = params.get('price_sort');
+  const source = params.get('sort_type') === '2' && newestPacks.length ? newestPacks : packList;
+  const name = (params.get('name') ?? '').trim().toLowerCase();
+  const min = Number(params.get('price_min') || 0);
+  const max = Number(params.get('price_max') || Infinity);
+  const low = Number(params.get('volatility_min') || 0);
+  const high = Number(params.get('volatility_max') || Infinity);
+  const types = params.get('type')?.split(',');
+  const items = source.filter(pack => {
+    const price = Number(pack.bean);
+    const volatility = Number(pack.volatility);
+    return pack.name.toLowerCase().includes(name) && price >= min && price <= max &&
+      volatility >= low && volatility <= high && (!types || types.includes(String(pack.type)));
+  });
+  if (byPrice === '1') items.sort((a, b) => Number(b.bean) - Number(a.bean));
+  if (byPrice === '2') items.sort((a, b) => Number(a.bean) - Number(b.bean));
+  return items;
+}
+
 const packById = new Map(packData.map((pack,i) => [String(pack.id), displayPack({
   ...packs[i], awards: pack.drops.map(item => ({
     id:item.id, awards_id:item.productId, bean:item.dropValueBean, bili:item.probability,
@@ -1464,6 +1500,12 @@ const server = http.createServer(async (req,res) => {
     if (/^\/(?:en\/)?mystery-boxes\/create(?:\.html)?\/?$/.test(route) && ['GET', 'HEAD'].includes(req.method)) {
       if (url.searchParams.has('_rsc') || req.headers.rsc === '1') return send(404, 'text/plain', 'Page not found.');
       return redirectTo(res, '/en/mystery-boxes');
+    }
+    if (req.method === 'GET' && route === '/en/case-battles' && ['waiting', 'completed'].includes(url.searchParams.get('category')) &&
+        !url.searchParams.has('_rsc') && req.headers.rsc !== '1') {
+      const params = new URLSearchParams(url.searchParams);
+      params.delete('category');
+      return redirectTo(res, route + (params.size ? '?' + params : ''));
     }
     if (req.method === 'GET' && /^\/en\/case-battles\/create(?:\.html)?\/?$/.test(route) &&
         url.searchParams.get('free') === '1' && !(cashGameEnabled('battle') && canAdmin(req, googleAuth.session(req)))) {
@@ -2309,7 +2351,7 @@ const server = http.createServer(async (req,res) => {
         }
         const affiliate = route === '/en/affiliate' ? affiliateStats(account, wallet) : null;
         const completedBattles = visibleBattles().filter(room => room.result &&
-          ((!room.freeBattle && (room.playerId ?? room.ownerId) === account.id) || room.seats?.some(player => player.account === account.id)));
+          (((!room.freeBattle || localBattles.freeBattleHasHostSeat(room)) && (room.playerId ?? room.ownerId) === account.id) || room.seats?.some(player => player.account === account.id)));
         const title = accountPages.profileTitle(route);
         return send(200, 'text/html; charset=utf-8', documentPage(title,
           accountPages.profilePage(account, profileWallet(wallet, account), affiliate, local, route, status, completedBattles, url.searchParams)));
@@ -2880,7 +2922,7 @@ const server = http.createServer(async (req,res) => {
             return reject(403, 'This battle requires ' + wagering.dollars(minimum) + ' in approved deposits in the past 24 hours.');
           }
           const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
-          const first = room.freeBattle ? 0 : 1;
+          const first = room.freeBattle && !localBattles.freeBattleHasHostSeat(room) ? 0 : 1;
           const seat = Array.from({ length: count - first }, (_, index) => index + first)
             .find(index => !room.bots?.includes(index) && !seats.some(player => player.seat === index));
           if (seat === undefined) return reject(409, 'This battle has no open seats.');
@@ -3180,7 +3222,8 @@ const server = http.createServer(async (req,res) => {
           if (existing) room = existing;
           else {
             room = { ...localBattles.fromSetup(setup, creator.id, 'public', id), cashPlay: true,
-              freeBattle: { minDeposit }, freeBattleSignature: signature };
+              freeBattle: { minDeposit, hostSeat: true, hostName: creator.privateProfile ? 'Private player' : creator.name },
+              freeBattleSignature: signature };
             if (cashLedger.reserveOverview().available < localBattles.maximumPool(room)) {
               throw Error('The game reserve cannot cover the maximum payout for this free battle.');
             }
@@ -3228,7 +3271,7 @@ const server = http.createServer(async (req,res) => {
         const picked=config.ids.map(id=>displayById.get(String(id)));
         const n=formats[config.format].flat().reduce((a,b)=>a+b,0);
         const players = result ? result.players.map((name, seat) => ({ name, seat }))
-          : room.sponsorship ? [] : [...(room.freeBattle ? [] : [{ name: 'You', seat: 0 }]), ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
+          : room.sponsorship ? [] : [...(room.freeBattle && !localBattles.freeBattleHasHostSeat(room) ? [] : [{ name: room.freeBattle?.hostName ?? 'You', seat: 0 }]), ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
             ...bots.map(seat => ({ name: 'Bot ' + seat, seat }))];
         const openedAmount = ((result?.pool ?? 0) / 100).toFixed(2);
         const fullEntry = localBattles.entryCost(room);
@@ -3254,6 +3297,11 @@ const server = http.createServer(async (req,res) => {
       list.data.last_page_url = list.data.first_page_url;
       return json(list);
     }
+    if ((remote.host === apiHost || remote.origin === original) && remote.pathname === '/api/box/list') {
+      const params = new URLSearchParams(remote.searchParams);
+      for (const [name, value] of new URLSearchParams(body)) params.set(name, value);
+      return json({ code: 100000, message: 'OK', data: listPacks(params) });
+    }
     if (variant==='rsc' && !entry && req.method==='GET') return send(204,'text/plain','');
     if (hostedDemoOnly && remote.host === apiHost && remote.pathname === '/api/box/record2') {
       return json({ code: 100000, message: '', data: publicCashDrops() });
@@ -3268,7 +3316,7 @@ const server = http.createServer(async (req,res) => {
         if (box.data) box.data = displayPack(box.data);
         return json(box);
       }
-      if (remote.host === apiHost && ['/api/box/batchDetail', '/api/box/list'].includes(remote.pathname)) {
+      if (remote.host === apiHost && remote.pathname === '/api/box/batchDetail') {
         const boxes = JSON.parse(data);
         if (Array.isArray(boxes.data)) boxes.data = boxes.data.filter(box => displayById.has(String(box.id))).map(displayPack);
         return json(boxes);
@@ -3302,12 +3350,12 @@ const server = http.createServer(async (req,res) => {
             .replace('refetchInterval:!!n&&3e4', 'refetchInterval:!!n&&5e3')
             .replace('children:[(0,t.jsxs)("div",{"data-testid":"battle-list-toolbar"',
               'children:[(0,t.jsx)("nav",{className:"td-battle-categories","aria-label":"Battle categories",children:' +
-              '[["paid","Waiting"],["free","Free Battles"],["completed","Completed"]].map(([key,label])=>(0,t.jsx)("a",{href:"/en/case-battles"+(key==="paid"?"":"?category="+key),"aria-current":(new URLSearchParams(location.search).get("category")??"paid")===key?"page":void 0,children:label},key))}),(0,t.jsxs)("div",{"data-testid":"battle-list-toolbar"')
+              '[["paid","Case Battles"],["free","Free Battles"]].map(([key,label])=>(0,t.jsx)("a",{href:"/en/case-battles"+(key==="paid"?"":"?category="+key),"aria-current":(new URLSearchParams(location.search).get("category")??"paid")===key?"page":void 0,children:label},key))}),(0,t.jsxs)("div",{"data-testid":"battle-list-toolbar"')
             .replace('(0,t.jsxs)(r.default,{href:"/case-battles/create",className:',
               'new URLSearchParams(location.search).get("category")==="free"&&!document.querySelector(\'meta[name="td-free-create"]\')?null:(0,t.jsxs)(r.default,{href:new URLSearchParams(location.search).get("category")==="free"?"/case-battles/create?free=1":"/case-battles/create",className:')
             .replace('children:e("createBattle")', 'children:new URLSearchParams(location.search).get("category")==="free"?"Create Free Battle":e("createBattle")')
             .replace('className:"min-h-0 flex-1","aria-hidden":!0,"data-testid":"battle-list-empty"',
-              'className:"td-battle-empty","data-testid":"battle-list-empty",children:{paid:"No battles are waiting.",free:"No free battles are open.",completed:"No public battles were completed in the past 24 hours."}[new URLSearchParams(location.search).get("category")??"paid"]');
+              'className:"td-battle-empty","data-testid":"battle-list-empty",children:{paid:"No public battles to display.",free:"No free battles are open."}[new URLSearchParams(location.search).get("category")??"paid"]');
         }
         if (remote.origin === original && remote.pathname.endsWith('/2wjby910at5br.js')) {
           data = data.replace('url:"/api/fight/list",method:"GET",params:Object.keys(r).length?r:void 0',
@@ -3317,6 +3365,7 @@ const server = http.createServer(async (req,res) => {
           data = data.replace('if(0===R.length)return;if(!O.current)',
             'if(Array.isArray(j)){const ids=new Set(R.map(drop=>drop.id));P(items=>items.filter(drop=>ids.has(drop.id)));E(items=>items.filter(drop=>ids.has(drop.id)));I(items=>items.filter(id=>ids.has(id)));}if(0===R.length)return;if(!O.current)')
             .replace('},[N,R]),(0,r.useEffect)(()=>{if(!N||M.length', '},[N,R,j]),(0,r.useEffect)(()=>{if(!N||M.length')
+            .replace('r.sort((e,t)=>t.createdAt-e.createdAt)', 'r.sort((e,t)=>Number(e.isCompleted)-Number(t.isCompleted)||(e.isCompleted?t.updatedAtTime-e.updatedAtTime:t.createdAt-e.createdAt))')
             .replace('price:(0,r.formatBattleListPrice)(e.bean),participantGroups',
               'price:(0,r.formatBattleListPrice)(e.bean),entryPrice:(0,r.formatBattleListPrice)(e.entry_bean??e.bean),canJoin:e.can_join,openOnly:e.open_only,freeBattle:e.free_battle,depositRequirement:e.deposit_requirement,participantGroups')
             .replace('children:D?(0,t.jsx)("span",{className:"relative inline-flex h-10',
@@ -3342,15 +3391,6 @@ const server = http.createServer(async (req,res) => {
       if (asset && asset.type.startsWith('image/')) return send(200,asset.type,fs.readFileSync(asset.filename));
       const savedImage = records['GET ' + target.href + ' page ' + emptyBody];
       if (savedImage && savedImage.type.startsWith('image/')) return send(200,savedImage.type,read(savedImage));
-    }
-    if (remote.pathname === '/api/box/list') {
-      const params = new URLSearchParams(body);
-      const name = (params.get('name') || '').toLowerCase();
-      const min = Number(params.get('price_min') || 0);
-      const max = Number(params.get('price_max') || Infinity);
-      const list = params.get('search_type') === '3' ? [] : packs.filter(pack =>
-        pack.name.toLowerCase().includes(name) && Number(pack.bean) >= min && Number(pack.bean) <= max);
-      return json({code:100000,message:'OK',data:list});
     }
     if (remote.pathname === '/api/box/detail') return json({code:100000,message:'OK',data:packById.get(remote.searchParams.get('id'))});
     if (remote.pathname === '/api/box/batchDetail') return json({code:100000,message:'OK',data:[...remote.searchParams.values()].map(id=>packById.get(id)).filter(Boolean)});
