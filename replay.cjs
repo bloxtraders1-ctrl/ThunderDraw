@@ -1214,6 +1214,33 @@ const localAssets = {
   '/_local/basic_win.mp3':['basic_win.mp3','audio/mpeg']
 };
 const csp = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; media-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; form-action 'none'; frame-src 'self'; object-src 'none'";
+
+// Text.com customer support widget (public pages only).
+const textSupportWidget = `<!-- Start of Text (www.text.com) code -->
+<script>
+    window.__lc = window.__lc || {};
+    window.__lc.organizationId = "5d8901d9-488e-41da-a1a8-6e4bf00ba080";
+    window.__lc.integration_name = "manual_onboarding";
+    window.__lc.product_name = "text";
+    ;(function(n,t,c){function i(n){return e._h?e._h.apply(null,n):e._q.push(n)}var e={_q:[],_h:null,_v:"2.0",on:function(){i(["on",c.call(arguments)])},once:function(){i(["once",c.call(arguments)])},off:function(){i(["off",c.call(arguments)])},get:function(){if(!e._h)throw new Error("[LiveChatWidget] You can't use getters before load.");return i(["get",c.call(arguments)])},call:function(){i(["call",c.call(arguments)])},init:function(){var n=t.createElement("script");n.async=!0,n.type="text/javascript",n.src="https://cdn.livechatinc.com/tracking.js",t.head.appendChild(n)}};!n.__lc.asyncInit&&e.init(),n.LiveChatWidget=n.LiveChatWidget||e}(window,document,[].slice))
+</script>
+<noscript><a href="https://www.text.com/chat-with-ai-agent/5d8901d9-488e-41da-a1a8-6e4bf00ba080/" rel="nofollow">Chat with AI Agent</a>, powered by <a href="https://www.text.com/" rel="noopener nofollow" target="_blank">Text</a></noscript>
+<!-- End of Text code -->`;
+const textSupportCspSources = {
+  'script-src': 'https://*.livechatinc.com https://*.livechat-static.com https://*.static-text.com',
+  'style-src': 'https://*.livechatinc.com https://*.livechat-static.com https://*.static-text.com',
+  'media-src': 'https://*.livechatinc.com https://*.livechat-static.com https://*.files-text.com',
+  'img-src': 'https://*.livechatinc.com https://*.livechat-static.com https://*.livechat-files.com https://*.files-text.com https://*.static-text.com',
+  'font-src': 'https://*.livechatinc.com https://*.livechat-static.com https://*.static-text.com',
+  'connect-src': 'https://*.livechatinc.com https://*.text.com https://*.livechat-static.com https://*.static-text.com https://*.files-text.com https://*.livechat-files.com wss://*.livechatinc.com wss://*.text.com',
+  'frame-src': 'https://*.livechatinc.com https://*.text.com https://*.livechat-static.com https://*.static-text.com'
+};
+function withTextSupportCsp(policy) {
+  return policy.split(';').map(directive => {
+    const name = directive.trim().split(/\s+/)[0];
+    return textSupportCspSources[name] ? directive + ' ' + textSupportCspSources[name] : directive;
+  }).join(';');
+}
 let local;
 
 function localize(value) {
@@ -1446,7 +1473,11 @@ const server = http.createServer(async (req,res) => {
     const policy = accountRoutes.has(route) || route === '/en/account/verify' || route?.startsWith('/en/policies/') || route?.startsWith(creatorRacePrefix) || route === adminRoute
       ? "default-src 'self'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
       : route === '/en/vip' ? csp.replace("form-action 'none'", "form-action 'self'") : csp;
-    res.writeHead(status, {'Content-Type':type,'Content-Security-Policy':policy,'Cache-Control':'no-store','Referrer-Policy':'same-origin'});
+    const textSupportEnabled = type.startsWith('text/html') &&
+      (route === '/' || route === '/en' || route?.startsWith('/en/')) &&
+      (policy === csp || route === '/en/vip') && route !== adminRoute &&
+      !/^\/en\/(?:account|wallet|deposit|withdraw|security)(?:\/|$)/.test(route);
+    res.writeHead(status, {'Content-Type':type,'Content-Security-Policy':textSupportEnabled ? withTextSupportCsp(policy) : policy,'Cache-Control':'no-store','Referrer-Policy':'same-origin'});
     if (type.startsWith('text/html')) {
       let html=String(data);
       const gamePage = route?.match(/^\/en\/([a-z-]+)$/)?.[1];
@@ -1500,6 +1531,7 @@ const server = http.createServer(async (req,res) => {
         '<link rel="stylesheet" href="/_local/info-dialog.css"><script defer src="/_local/info-dialog.js"></script>');
       html = html.replace('</head>', '<link rel="stylesheet" href="/_local/action-buttons.css"></head>');
       if (account && route?.startsWith('/_local/')) html = html.replace('<html ', '<html data-td-account ');
+      if (textSupportEnabled) html = html.replace(/<\/body>/i, tag => textSupportWidget + tag);
       data=html;
     }
     res.end(data);
