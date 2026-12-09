@@ -59,6 +59,13 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       chain_key TEXT UNIQUE,
       confirmed_at INTEGER
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS admin_runtime_settings (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS admin_runtime_audit (
+      id INTEGER PRIMARY KEY, key TEXT NOT NULL, before TEXT, after TEXT NOT NULL,
+      actor TEXT NOT NULL, reason TEXT NOT NULL, date INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_wager_rates (
       game TEXT PRIMARY KEY, rates TEXT NOT NULL, actor TEXT NOT NULL, updated_at INTEGER NOT NULL
     ) STRICT;
@@ -213,6 +220,27 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     PRAGMA foreign_keys = ON;
   `);
   const selectBalance = db.prepare('SELECT available, reserved FROM cash_balances WHERE account = ?');
+  const selectRuntime = db.prepare('SELECT value FROM admin_runtime_settings WHERE key = ?');
+  const writeRuntime = db.prepare(`INSERT INTO admin_runtime_settings VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`);
+  const auditRuntime = db.prepare('INSERT INTO admin_runtime_audit (key, before, after, actor, reason, date) VALUES (?, ?, ?, ?, ?, ?)');
+  const listRuntimeAudit = db.prepare('SELECT key, before, after, actor, reason, date FROM admin_runtime_audit ORDER BY id DESC LIMIT 100');
+  const runtimeSetting = key => JSON.parse(selectRuntime.get(key)?.value ?? 'null');
+  function saveRuntime(key, value, actor, reason, before = runtimeSetting(key), after = value) {
+    writeRuntime.run(key, JSON.stringify(value));
+    auditRuntime.run(key, JSON.stringify(before), JSON.stringify(after), actor, reason, now());
+  }
+  function setPlayerWager({ account, actor, cents, expected, reason }, rawWager) {
+    return atomic(() => {
+      const key = 'player-wager:' + account;
+      const offset = BigInt(runtimeSetting(key) ?? 0);
+      const raw = rawWager();
+      const before = raw + offset;
+      ensure(before.toString() === expected, 'The qualifying wager changed. Reload the player and try again.');
+      saveRuntime(key, (BigInt(cents) - raw).toString(), actor, reason, before.toString(), String(cents));
+      return { cents };
+    });
+  }
   const selectWagerRates = db.prepare('SELECT rates FROM cash_wager_rates WHERE game = ?');
   const listWagerRates = db.prepare('SELECT game, rates, actor, updated_at FROM cash_wager_rates');
   const writeWagerRates = db.prepare(`INSERT INTO cash_wager_rates VALUES (?, ?, ?, ?)
@@ -873,6 +901,8 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
     pendingManual: () => manualQueue.all(), playInstant, bonusRemaining, bonusProgress, moveGameReserve, adjustCashBalance,
+    runtimeSetting, setPlayerWager, runtimeAudit: () => listRuntimeAudit.all(),
+    setRuntimeSetting: (key, value, actor, reason) => atomic(() => saveRuntime(key, value, actor, reason)),
     balanceAdjustments: () => listBalanceAdjustments.all(), setWagerRates,
     wagerRates: () => Object.fromEntries(listWagerRates.all().map(row =>
       [row.game, { ...row, rates: JSON.parse(row.rates) }])),

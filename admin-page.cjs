@@ -3,7 +3,7 @@ const vip = require('./vip.cjs');
 
 const { randomUUID } = require('node:crypto');
 const { escapeHTML, credits } = require('./account-pages.cjs');
-const { accountPolicy, accountStatuses, limitLabels, accountRoles, accountRole, testerDemoDivisor } = require('./account-controls.cjs');
+const { accountPolicy, accountStatuses, limitLabels, accountRoles, accountRole } = require('./account-controls.cjs');
 const { reviewFlags } = require('./review-flags.cjs');
 const { racePage } = require('./race-page.cjs');
 const { streamerTerms } = require('./streamer.cjs');
@@ -32,6 +32,10 @@ const noticeText = {
   'reject-withdrawal': 'Withdrawal rejected and funds returned.',
   controls: 'Account controls saved.',
   adjust: 'Balance adjustment recorded.',
+  'save-maintenance': 'Game maintenance saved.',
+  'save-rain': 'Rain settings saved.',
+  'save-demo-odds': 'Demo odds saved.',
+  'set-player-wager': 'Player qualifying wager corrected.',
   'cash-adjust': 'Cash balance adjustment recorded.',
   'save-wager-rates': 'Wager rates saved.',
   'pay-race-prize': 'Race prize credited to the player’s balance.',
@@ -180,7 +184,7 @@ function userDetail(account, actor, mayAdjustCash, recentBets) {
         ${hidden('operation', 'controls')}${hidden('member', account.id)}
         <label>Role<select name="accountRole">${Object.entries(accountRoles).map(([key, label]) =>
           `<option value="${key}"${key === role ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
-        <p>All roles use standard paid odds. Admins and streamers are excluded from race standings. Tester demo odds are ${100 / testerDemoDivisor}% of standard in Coinflip and pack previews.</p>
+        <p>All roles use standard paid odds. Admins and streamers are excluded from race standings. Use Role Odds to manage Coinflip demo odds.</p>
         <label>Account status<select name="accountStatus">${Object.entries(accountStatuses)
           .filter(([key]) => actor !== account.id || key === 'active')
           .map(([key, label]) => `<option value="${key}"${key === status ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
@@ -190,6 +194,14 @@ function userDetail(account, actor, mayAdjustCash, recentBets) {
         <button class="td-admin-primary">Save controls</button>
       </form>
       ${balanceEditor(account, mayAdjustCash)}
+      ${mayAdjustCash && account.wallet.cashStats ? `<form method="post" action="${adminRoute}/action">
+        <h3>Lifetime qualifying wager</h3>
+        ${hidden('operation', 'set-player-wager')}${hidden('member', account.id)}
+        ${hidden('expected', account.wallet.wageredExactCents)}
+        <label>New total (USD)<input type="number" name="amount" min="0" max="1000000" step="0.01" required></label>
+        <p>Corrects the player’s lifetime total. Race standings, settled bets and withdrawal turnover use their own records.</p>
+        ${reasonInput}<button class="td-admin-primary">Save wager total</button>
+      </form>` : ''}
       ${vip.isVip(account.wallet) ? `<form method="post" action="${adminRoute}/action">
         <h3>VIP perks</h3>${hidden('operation', 'vip-settings')}${hidden('member', account.id)}
         <label>Monthly lossback (%)<input name="lossback" type="number" min="0" max="20" step="1" value="${vip.settings(account.wallet).lossback}" required></label>
@@ -401,7 +413,53 @@ function wagerRatesPage(settings) {
     }).join('')}</section>`;
 }
 
-function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue, promoCodes, recentBets = [], adjustments = [], mayAdjustCash = false, waitingBattles = 0, wagerSettings }) {
+const reasonInput = '<label>Reason<input name="reason" minlength="3" maxlength="160" required></label>';
+const usdInput = (key, label, cents, min = '0') => `<label>${label}<input type="number" name="${key}"
+  min="${min}" max="1000000" step="0.01" value="${(cents / 100).toFixed(2)}" required></label>`;
+
+function runtimePage(tab, enabled, games, rain, demoOdds) {
+  const titles = { maintenance: 'Game Maintenance', rain: 'Rain Settings', 'role-odds': 'Role Odds' };
+  const title = titles[tab];
+  const form = (action, fields, label) => `<form method="post" action="${adminRoute}/action">
+    ${hidden('operation', action)}${fields}${reasonInput}<button class="td-admin-primary">${label}</button></form>`;
+  let content = '<p>These settings require the cash ledger.</p>';
+  if (enabled && tab === 'maintenance') {
+    content = '<p>Pause new plays while players finish open rounds without adding to their stake.</p><div class="td-admin-runtime-grid">' +
+      Object.entries(games).map(([game, [label, paused]]) => form('save-maintenance', `
+        <h3>${label}</h3>${hidden('game', game)}
+        <label>Status<select name="paused"><option value="0"${paused ? '' : ' selected'}>Open</option>
+        <option value="1"${paused ? ' selected' : ''}>Under maintenance</option></select></label>`, 'Save ' + label)).join('') + '</div>';
+  } else if (enabled && tab === 'rain') {
+    content = '<p>The base amount applies to the next settlement. Player tips are added to the pool.</p>' +
+      form('save-rain', usdInput('amount', 'Base Rain amount (USD)', rain.amount) +
+        usdInput('tipMinimum', 'Minimum Rain tip (USD)', rain.tipMinimum, '0.01'), 'Save Rain settings');
+  } else if (enabled) {
+    content = '<p>Coinflip demo odds only. A divisor of 1 uses standard odds. A divisor of 2 halves the win chance per flip. Changes apply to new demo rounds.</p><div class="td-admin-runtime-grid">' +
+      Object.entries({ ...accountRoles, admin: 'Admin' }).map(([role, label]) => form('save-demo-odds', `
+        <h3>${label}</h3>${hidden('role', role)}
+        <label>Win chance divisor<input type="number" name="divisor" min="1" max="10" step="1" value="${demoOdds(role)}" required></label>`, 'Save ' + label)).join('') + '</div>';
+  }
+  return `<section class="td-admin-section td-admin-runtime"><h2>${title}</h2>${content}</section>`;
+}
+
+function runtimeAuditPage(rows) {
+  if (!rows.length) return '';
+  return `<section class="td-admin-section"><h2>Settings and wager corrections</h2><div class="td-admin-table"><table>
+  <thead><tr><th>Date (UTC)</th><th>Admin</th><th>Setting</th><th>Previous</th><th>Saved</th><th>Reason</th></tr></thead>
+  <tbody>${rows.map(row => {
+    const [kind, id] = row.key.split(':');
+    const wager = kind === 'player-wager';
+    const before = JSON.parse(row.before);
+    const after = JSON.parse(row.after);
+    const format = value => wager ? dollars(Number(value)) : escapeHTML(JSON.stringify(value));
+    return `<tr><td>${readableDate(row.date)}</td><td>${accountCode(row.actor)}</td>
+      <td>${wager ? `Lifetime wager · <a href="${userURL(id)}">${accountCode(id)}</a>` : escapeHTML(row.key)}</td>
+      <td>${format(before)}</td><td>${format(after)}</td><td>${escapeHTML(row.reason)}</td></tr>`;
+  }).join('')}</tbody></table></div></section>`;
+}
+
+function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue, promoCodes, recentBets = [], adjustments = [], mayAdjustCash = false, waitingBattles = 0, wagerSettings, gameMaintenance, rainSettings, demoOdds,
+  canManageRuntime = false, runtimeAudit = [] }) {
   const entries = [...accounts].sort((a, b) => b.createdAt - a.createdAt);
   const deposits = entries.flatMap(account => (account.wallet.depositClaims || []).map(claim => ({ ...claim, account })));
   const withdrawals = entries.flatMap(account => (account.wallet.cartTransactions || [])
@@ -409,7 +467,14 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
   const now = Date.now();
   const flags = reviewFlags(entries, now);
   const tabs = { overview: 'Overview', cashier: 'Cashier', 'promo-codes': 'Promo codes', battles: 'Battles', users: 'Users', bets: 'Recent Bets', streamers: 'Streamers', 'deposit-addresses': 'Deposit addresses',
+    maintenance: 'Game Maintenance', rain: 'Rain Settings', 'role-odds': 'Role Odds',
     'wager-rates': 'Wager Rates', flags: 'Flags', race: 'Races', activity: 'Admin Activity' };
+  const groups = [
+    ['Workspace', ['overview', 'users', 'bets', 'flags']],
+    ['Wallet', ['cashier', 'promo-codes', 'deposit-addresses']],
+    ['Games & rewards', ['maintenance', 'battles', 'rain', 'wager-rates', 'role-odds', 'race', 'streamers']],
+    ['Records', ['activity']],
+  ];
   const tab = Object.hasOwn(tabs, params.get('tab')) ? params.get('tab') : 'overview';
   const counters = {
     cashier: cashQueue?.count ?? (deposits.filter(record => record.status === 'pending').length + withdrawals.filter(record => record.status === 'pending').length),
@@ -430,7 +495,9 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
     case 'deposit-addresses': content = depositSettingsPage(depositsConfig); break;
     case 'flags': content = flagsPage(flags, params.get('kind')); break;
     case 'race': content = racePage(entries, raceJournal, { ...race, week: params.get('week'), now: Date.now(), admin: adminRoute }); break;
-    case 'activity': content = auditPage(entries, adjustments); break;
+    case 'activity': content = auditPage(entries, adjustments) + runtimeAuditPage(runtimeAudit); break;
+    case 'maintenance': case 'rain': case 'role-odds':
+      content = runtimePage(tab, canManageRuntime, gameMaintenance, rainSettings, demoOdds); break;
     case 'promo-codes': content = promoCodes ?? ''; break;
     case 'wager-rates': content = wagerRatesPage(wagerSettings); break;
     case 'battles': {
@@ -455,8 +522,9 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
   }
   return `<main class="td-admin">
     <header class="td-admin-header"><img src="/bolt.webp" alt="" width="42" height="54"><div><h1>ThunderDraw Admin</h1><p>Account <code>${accountCode(actor)}</code></p></div><a href="/en/account">Back to account</a></header>
-    <div class="td-admin-workspace"><nav class="td-admin-tabs" aria-label="Admin">${Object.entries(tabs).map(([key, label]) =>
-      `<a href="${tabURL(key)}"${tab === key ? ' aria-current="page"' : ''}>${label}${counters[key] ? ` <span>${counters[key]}</span>` : ''}</a>`).join('')}</nav>
+    <div class="td-admin-workspace"><nav class="td-admin-tabs" aria-label="Admin">${groups.map(([group, keys]) =>
+      `<div class="td-admin-nav-group" role="group" aria-label="${group}"><p>${group}</p>${keys.map(key =>
+        `<a href="${tabURL(key)}"${tab === key ? ' aria-current="page"' : ''}>${tabs[key]}${counters[key] ? ` <span>${counters[key]}</span>` : ''}</a>`).join('')}</div>`).join('')}</nav>
     <div class="td-admin-content">
     ${error ? `<p class="td-admin-alert" role="alert">${escapeHTML(error)}</p>` : saved ? `<p class="td-admin-success" role="status">${saved}</p>` : ''}
     ${content}</div></div>

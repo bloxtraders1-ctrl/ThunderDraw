@@ -35,3 +35,29 @@
 .td-admin-wager-fields label { display: grid; gap: 4px; }
 .td-admin-wager-fields input { width: 100%; box-sizing: border-box; }
 .td-admin-wager-footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+.td-admin-runtime > p { margin: 8px 0 16px; }
+.td-admin-runtime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.td-admin-runtime form {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  max-width: 480px;
+  padding: 14px;
+  background: #19242d;
+  border: 1px solid #394f5d;
+  border-radius: 8px;
+}
+.td-admin-runtime form h3 { margin: 0; }
+.td-admin-runtime form label { display: grid; gap: 4px; }
+.td-admin-runtime form button { justify-self: start; }
+
+.td-admin-nav-group { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.td-admin-nav-group p { width: 100%; margin: 6px 0 2px; color: #aec0ce; font-size: .8rem; font-weight: 700; }
+@media (min-width: 800px) {
+  .td-admin-nav-group { display: grid; }
+}

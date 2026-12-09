@@ -202,7 +202,16 @@ const monthly20000Restored = raceWindow(initializeClock(path.join(accountsDirect
 const raceConfig = period => period === 'monthly'
   ? { epoch: monthlyRaceEpoch, monthly: true, revisedPeriod: monthly10000Start, monthlyRestoredPeriod: monthly20000Restored }
   : { epoch: raceEpoch, formatWeek: raceFormatWeek, bonusWeek: raceBonusWeek, raisedWeek, revisedPeriod: weekly2500Start };
-const upgraderEnabled = () => hostedDemoOnly && cashGameEnabled('upgrader');
+const maintenanceGames = { packs: 'Mystery Boxes', battle: 'Case Battles', limbo: 'Limbo', mines: 'Mines',
+  towers: 'Towers', keno: 'Keno', blackjack: 'Blackjack', coinflip: 'Coinflip', upgrader: 'Item Upgrader' };
+const runtimeSetting = key => cashLedger?.runtimeSetting(key);
+const underMaintenance = game => runtimeSetting('maintenance:' + game) ??
+  (game === 'upgrader' && process.env.THUNDERDRAW_UPGRADER_MAINTENANCE !== 'false');
+const rainSettings = () => runtimeSetting('rain') ?? { amount: 250, tipMinimum: wagering.minTip };
+const demoOdds = role => runtimeSetting('demo-odds:' + role) ?? 1;
+const maintenanceMessage = game => maintenanceGames[game] + ' is under maintenance.';
+const upgraderAvailable = () => hostedDemoOnly && cashGameEnabled('upgrader');
+const upgraderEnabled = () => !underMaintenance('upgrader') && upgraderAvailable();
 const rewardsEpoch = initializeClock(rewardsClockFile);
 const rewardPacks = rewardPackLadder(catalog).map(withFreePackOdds);
 const openRequestId = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -259,12 +268,21 @@ function cashAction(account, wallet, game, id, settings) {
     signature: JSON.stringify(settings), maxStake, dailyStake };
 }
 
+function projectedCashActivity(account, cutoff = 0, onBet) {
+  return cashActivityView(cashLedger.activityRows(account), wagering.wagerCredit,
+    cashGames.houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff, onBet);
+}
+
 function cashStatsWallet(wallet, account, cutoff = 0, onBet) {
   if (!hostedDemoOnly) return wallet;
   if (!cashLedger) return { ...wallet, cashWalletUnavailable: true, balanceCents: 0,
     wageredExactCents: '0', raceWeeks: {}, raceMonths: {}, chatPlayHistory: undefined, chatPlayStats: undefined };
-  const activity = cashActivityView(cashLedger.activityRows(account.id), wagering.wagerCredit,
-    cashGames.houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff, onBet);
+  const activity = projectedCashActivity(account.id, cutoff, onBet);
+  if (!cutoff) {
+    const total = BigInt(activity.wageredExactCents) + BigInt(runtimeSetting('player-wager:' + account.id) ?? 0);
+    activity.wageredExactCents = total.toString();
+    activity.totalWageredCents = Number(total);
+  }
   const funds = cashLedger.balance(account.id);
   return { ...wallet, ...activity, balanceCents: funds.available, cashWalletUnavailable: false,
     cashStats: { ...activity.cashStats, ...cashLedger.paymentTotals(account.id),
@@ -400,7 +418,7 @@ const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) 
     addAccountActivity(wallet, 'Tip to Chat Rain', -tip.cents);
     return { saved: true };
   }), profiles.list, Date.now(), chatPlayers.present, showHistoryDate,
-  hostedDemoOnly ? (timestamp, recipients) => cashRainOperation(() => cashLedger.settleRainDrop(timestamp, recipients), true) : undefined);
+  hostedDemoOnly ? (timestamp, recipients) => cashRainOperation(() => cashLedger.settleRainDrop(timestamp, recipients), true) : undefined, rainSettings);
 
 setInterval(() => {
   if (hostedDemoOnly && !cashLedger) return;
@@ -1297,7 +1315,7 @@ function siteHeader(route, account, query) {
     <nav class="td-site-nav" aria-label="Main navigation">${links.map(navLink).join('')}
       <details class="td-site-more td-originals"${originalsLinks.some(([href]) => isCurrent(href)) || isCurrent('/en/item-upgrader') ? ' data-current' : ''}>
         <summary>${navIcons.originals}<span>Originals</span></summary>
-        <div>${originalsLinks.map(navLink).join('')}${upgraderEnabled() ? navLink(['/en/item-upgrader', 'Item Upgrader', navIcons.upgrade]) : ''}</div>
+        <div>${originalsLinks.map(navLink).join('')}${(underMaintenance('upgrader') || upgraderAvailable()) ? navLink(['/en/item-upgrader', 'Item Upgrader', navIcons.upgrade]) : ''}</div>
       </details>
       ${extras.map(navLink).join('')}
     </nav><div class="td-site-actions">
@@ -1542,6 +1560,28 @@ const server = http.createServer(async (req,res) => {
     let routeName;
     try { routeName = decodeURIComponent(route).replaceAll(String.fromCharCode(92), '/'); }
     catch { return send(400, 'text/plain', 'Invalid path.'); }
+    if (underMaintenance('upgrader') && /^\/(?:en\/)?(?:item-upgrader|upgrader)(?:\.html)?\/*$/i.test(routeName) &&
+        ['GET', 'HEAD'].includes(req.method)) {
+      res.setHeader('Cache-Control', 'no-store');
+      return send(503, 'text/html; charset=utf-8', documentPage('Item Upgrader under maintenance',
+        '<main class="td-profile-page"><section class="td-profile-card"><h1>Item Upgrader is under maintenance</h1><p>Please check back later.</p><a class="td-account-button" href="/en">Back to ThunderDraw</a></section></main>',
+        '', '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/account.css">'));
+    }
+    if (underMaintenance('upgrader') && /^\/api\/(?:upgrader|upgrade)(?:\/|$)/i.test(routeName)) {
+      res.setHeader('Cache-Control', 'no-store');
+      return send(503, 'application/json', JSON.stringify({ message: 'Item Upgrader is under maintenance.' }));
+    }
+    const pageGame = /^\/en\/mystery-boxes(?:\/|$)/.test(routeName) ? 'packs'
+      : /^\/en\/case-battles\/create\/?$/.test(routeName) ? 'battle'
+      : /^\/en\/(limbo|keno)\/?$/.exec(routeName)?.[1];
+    if (pageGame &&
+        underMaintenance(pageGame) && ['GET', 'HEAD'].includes(req.method)) {
+      res.setHeader('Cache-Control', 'no-store');
+      return send(503, 'text/html; charset=utf-8', documentPage(maintenanceMessage(pageGame),
+        '<main class="td-profile-page"><section class="td-profile-card"><h1>' + maintenanceMessage(pageGame) +
+        '</h1><p>Please check back later.</p><a class="td-account-button" href="/en">Back to ThunderDraw</a></section></main>',
+        '', '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/account.css">'));
+    }
     if (!upgraderEnabled() && /(?:^|\/)(?:item-upgrader|upgrader|upgrade)(?:\.html|\.css)?(?:\/|$)/i.test(routeName)) {
       return send(404, 'text/plain; charset=utf-8', 'Page not found.');
     }
@@ -1584,6 +1624,9 @@ const server = http.createServer(async (req,res) => {
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
           adminPage(entries, { actor: requester.id, params, error, raceJournal, race, cashQueue, promoCodes, recentBets, adjustments,
             mayAdjustCash: Boolean(cashLedger && requester.id === cashTreasuryId),
+            gameMaintenance: Object.fromEntries(Object.keys(maintenanceGames).map(game => [game, [maintenanceGames[game], underMaintenance(game)]])),
+            rainSettings: rainSettings(), demoOdds, canManageRuntime: Boolean(cashLedger),
+            runtimeAudit: !tab || tab === 'activity' || tab === 'overview' ? cashLedger?.runtimeAudit() : undefined,
             wagerSettings: tab === 'wager-rates' ? cashLedger?.wagerRates() : undefined,
             waitingBattles: localBattles.list().filter(waitingBattle).length, depositsConfig: depositSettings() }), '',
           '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/admin-wagers.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
@@ -1675,6 +1718,49 @@ const server = http.createServer(async (req,res) => {
         }
         params.set('saved', operation);
         return wantsJSON ? json({ game, rates }) : redirectTo(res, adminRoute + '?' + params);
+      }
+      if (['save-maintenance', 'save-rain', 'save-demo-odds', 'set-player-wager'].includes(operation)) {
+        const tabs = { 'save-maintenance': 'maintenance', 'save-rain': 'rain', 'save-demo-odds': 'role-odds', 'set-player-wager': 'users' };
+        const params = new URLSearchParams({ tab: tabs[operation] });
+        const target = fields.get('member');
+        if (operation === 'set-player-wager' && target) params.set('member', target);
+        const reason = fields.get('reason')?.trim();
+        const fail = (status, message) => renderAdmin(status, params, message);
+        if (!cashLedger) return fail(403, 'The cash ledger is unavailable.');
+        if (!reason || reason.length < 3 || reason.length > 160) return fail(400, 'Enter a reason of 3 to 160 characters.');
+        if (operation === 'save-maintenance') {
+          const game = fields.get('game');
+          const paused = fields.get('paused');
+          if (!Object.hasOwn(maintenanceGames, game) || !['0', '1'].includes(paused)) return fail(400, 'Choose a game and status.');
+          cashLedger.setRuntimeSetting('maintenance:' + game, paused === '1', requester.id, reason);
+        } else if (operation === 'save-rain') {
+          const amount = parseDollars(fields.get('amount'));
+          const tipMinimum = parseDollars(fields.get('tipMinimum'));
+          if (amount == null || tipMinimum == null || tipMinimum < 1) return fail(400, 'Enter a valid Rain amount and a positive minimum tip.');
+          cashLedger.setRuntimeSetting('rain', { amount, tipMinimum }, requester.id, reason);
+          liveChat.refreshRain();
+        } else if (operation === 'save-demo-odds') {
+          const role = fields.get('role');
+          const divisor = fields.get('divisor');
+          if (!['user', 'streamer', 'vip-user', 'tester', 'admin'].includes(role) || !/^(?:[1-9]|10)$/.test(divisor ?? '')) {
+            return fail(400, 'Choose a role and a whole divisor from 1 to 10.');
+          }
+          cashLedger.setRuntimeSetting('demo-odds:' + role, Number(divisor), requester.id, reason);
+        } else {
+          if (requester.id !== cashTreasuryId) return fail(403, 'Only the reserve operator can edit qualifying wagers.');
+          if (!/^[a-f0-9]{64}$/.test(target ?? '') || !profiles.get(target)) return fail(400, 'Choose an existing account.');
+          const cents = parseDollars(fields.get('amount'));
+          if (cents == null) return fail(400, 'Enter a qualifying wager total in USD.');
+          try {
+            cashLedger.setPlayerWager({ account: target, actor: requester.id, cents, expected: fields.get('expected'), reason },
+              () => BigInt(projectedCashActivity(target).wageredExactCents));
+          } catch (error) {
+            if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+            return fail(409, error.message);
+          }
+        }
+        params.set('saved', operation);
+        return redirectTo(res, adminRoute + '?' + params);
       }
       if (operation === 'cash-adjust') {
         const target = fields.get('member');
@@ -1861,6 +1947,9 @@ const server = http.createServer(async (req,res) => {
         return reply(200, liveChat.setMute(player.id, fields.get('action') === 'mute', account.id));
       }
       if (['quote-draft', 'suggest-draft', 'share-win'].includes(fields.get('action'))) {
+        if (fields.get('action') === 'suggest-draft' && underMaintenance('battle')) {
+          return reply(503, { message: maintenanceMessage('battle') });
+        }
         if (fields.get('action') === 'quote-draft') {
           try { return reply(200, { setup: localBattles.draft(fields, fields.get('battleMode')) }); }
           catch (error) { return reply(400, { message: error.message }); }
@@ -1893,6 +1982,7 @@ const server = http.createServer(async (req,res) => {
         return reply(result.status || 200, result);
       }
       if (fields.get('action') === 'accept-battle') {
+        if (underMaintenance('battle')) return reply(503, { message: maintenanceMessage('battle') });
         if (hostedDemoOnly && !cashGameEnabled('battle')) return reply(403, { message: 'Cash battles are unavailable.' });
         const id = fields.get('id');
         const suggestion = openRequestId.test(id || '') && liveChat.review(id);
@@ -2166,6 +2256,7 @@ const server = http.createServer(async (req,res) => {
       const fields = await credentialFields(req);
       const action = fields.get('action');
       const level = Number(fields.get('level'));
+      if (['welcome', 'daily'].includes(action) && underMaintenance('packs')) return reject(503, maintenanceMessage('packs'));
       if (!['welcome', 'daily', 'bonuses'].includes(action)) return reject(400, 'Choose a reward.');
       const pack = action === 'daily' ? rewardPacks[level - 1] : rewardPacks[0];
       if (!pack || (action === 'daily' && !rankForPackSlot(level))) return reject(400, 'Choose a valid reward pack.');
@@ -2647,6 +2738,9 @@ const server = http.createServer(async (req,res) => {
       }
       const play = houseGames.parsePlay(houseGame, fields);
       if (play.error) return reject(play.status, play.error);
+      if (underMaintenance(houseGame) && ['roll', 'start', 'deal', 'double', 'split'].includes(play.action)) {
+        return reject(503, maintenanceMessage(houseGame));
+      }
       if (cash) {
         const wallet = readLocalWallet(walletPath);
         const restriction = accountHold(wallet);
@@ -2754,6 +2848,9 @@ const server = http.createServer(async (req,res) => {
       if (fs.existsSync(file)) return send(200, 'image/webp', fs.readFileSync(file));
     }
     if (route === '/api/catalog') return json({packs:catalog.map(({drops,weight,...p})=>({...p,dropCount:drops.length})),formats,modes,speeds});
+    if (underMaintenance('packs') && /^\/api\/packs\/\d+\/open$/.test(route)) {
+      return send(503, 'application/json', JSON.stringify({ message: maintenanceMessage('packs') }));
+    }
     const packRoute=route.match(/^\/api\/packs\/(\d+)(\/open)?$/);
     if(packRoute){
       const pack=catalog.find(p=>p.id===Number(packRoute[1]));
@@ -2935,6 +3032,9 @@ const server = http.createServer(async (req,res) => {
       if (!canViewBattle(room, account)) return send(404,'application/json',JSON.stringify({message:'Local battle not found.'}));
       if (req.method === 'GET' && localApi[2] === undefined) return json(roomView(room, account));
       if (req.method === 'POST' && req.headers.origin === local) {
+        if (underMaintenance('battle') && !['cancel', 'leave'].includes(localApi[2])) {
+          return send(503, 'application/json', JSON.stringify({ message: maintenanceMessage('battle') }));
+        }
         if (room.sponsorship) {
           if (hostedDemoOnly && localApi[2] !== 'cancel') {
             return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
@@ -3052,6 +3152,9 @@ const server = http.createServer(async (req,res) => {
     const createBattle = req.method === 'POST' && remote.host === apiHost && remote.pathname === '/api/fight/save';
     const rollUpgrade = req.method === 'POST' && route === '/api/upgrader/roll';
     const flipCoin = req.method === 'POST' && route === '/api/coinflip';
+    if (createBattle && underMaintenance('battle')) {
+      return send(503, 'application/json', JSON.stringify({ message: maintenanceMessage('battle') }));
+    }
     if ((createBattle || rollUpgrade || flipCoin) && req.headers.origin !== local) return send(403,'application/json',JSON.stringify({message:'Open the localhost page first.'}));
     if (!['GET','HEAD'].includes(req.method) && !createBattle && !rollUpgrade && !flipCoin && !(req.method === 'POST' && remote.pathname === '/api/box/list')) {
       return send(403,'application/json',JSON.stringify({ code:403, message:'Live actions are unavailable in capture replay.' }));
@@ -3089,6 +3192,9 @@ const server = http.createServer(async (req,res) => {
       if (hostedDemoOnly && mode === 'balance' && !cashGameEnabled('coinflip')) {
         return send(403, 'application/json', JSON.stringify({ message: cashPlayMessage }));
       }
+      if (action === 'start' && underMaintenance('coinflip')) {
+        return send(503, 'application/json', JSON.stringify({ message: maintenanceMessage('coinflip') }));
+      }
       const play = { id, roundId, side, mode, action, stake, step };
       const conflict = result => send(result.status || 409,'application/json',JSON.stringify({ message: result.error }));
       if (mode === 'demo') {
@@ -3103,7 +3209,10 @@ const server = http.createServer(async (req,res) => {
         const demo = demoCoinflips.get(demoKey) ?? (session ? newDemoWallet() : { balanceCents: 0 });
         play.demoBankroll = Boolean(session);
         const rng = action !== 'cashout' && !demo.coinflip?.receipts?.[id] ? fairRng('coinflip') : null;
-        const result = coinflip.applyPlay(demo, play, 1, undefined, undefined, rng?.integer);
+        const role = account && isAdmin(account, profiles.list) ? 'admin' : accountRole(wallet);
+        const divisor = action === 'start' ? demoOdds(role) : demo.coinflip?.active?.demoDivisor ?? 1;
+        const result = coinflip.applyPlay(demo, play, divisor, undefined, undefined, rng?.integer);
+        if (!result.error && !result.replayed) result.round.demoDivisor = divisor;
         if (result.error) return conflict(result);
         if (rng) result.round.fairness = rng.proof();
         if (session) {
@@ -3175,6 +3284,7 @@ const server = http.createServer(async (req,res) => {
       return result.error ? conflict(result) : json(visibleGameHistory(result));
     }
     if (rollUpgrade) {
+      if (underMaintenance('upgrader')) return send(503, 'application/json', JSON.stringify({ message: maintenanceMessage('upgrader') }));
       const fields = new URLSearchParams(body);
       const target = upgradeItems.get(fields.get('target'));
       const stake = Number(fields.get('stake'));

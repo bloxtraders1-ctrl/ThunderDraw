@@ -87,7 +87,7 @@
         <dl class="td-chat-rules-access">
           <div><dt>Suggest a battle</dt><dd>Wager <strong class="td-chat-money">$125</strong> in the past 7 days.</dd></div>
           <div><dt>Join Chat Rain</dt><dd>A <strong class="td-chat-money">$2.50</strong> drop runs every 30 minutes. Join in the last two minutes. After joining, you can close chat. Requires <strong class="td-chat-money">$250</strong> wagered in the past 30 days.</dd></div>
-          <div><dt>Tip Rain</dt><dd>Use <code>/tiprain 1.00</code> to add at least <strong class="td-chat-money">$1</strong> to the next pool. Tips carry over if nobody qualifies for a drop.</dd></div>
+          <div><dt>Tip Rain</dt><dd>Use <code>/tiprain amount</code> to add to the next pool. Tips carry over if nobody qualifies for a drop.</dd></div>
           <div><dt>Tip a player</dt><dd>Use <code>/tip @username 1.00</code> to send at least <strong class="td-chat-money">$1</strong> to another player.</dd></div>
         </dl>
       </section>

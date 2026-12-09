@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomInt, randomUUID } = require('node:crypto');
-const { minTip, parseTipAmount } = require('./wager-policy.cjs');
+const { minTip, parseTipAmount, dollars } = require('./wager-policy.cjs');
 const { profileKey } = require('./chat-players.cjs');
 
 const historyLimit = 100;
@@ -12,7 +12,7 @@ const sendInterval = 3000;
 const suggestionInterval = 5 * 60 * 1000;
 const rainInterval = 30 * 60 * 1000;
 const rainJoinWindow = 2 * 60 * 1000;
-const rainCents = 250;
+const defaultRainCents = 250;
 const rainWagerMinimum = 25000;
 const rainWindow = 30 * 24 * 60 * 60 * 1000;
 const battleWagerMinimum = 12500;
@@ -58,7 +58,7 @@ const usernameKey = name => name.normalize('NFKC').toLowerCase();
 const displayName = account => account.privateProfile ? 'Private player' : account.name;
 const authorFor = account => ({ author: displayName(account), authorRef: profileKey(account.id) });
 
-function createLiveChat(directory, creditRain, access, debitTip, listAccounts, startedAt = Date.now(), present = messages => messages, showHistoryDate = () => true, payRain) {
+function createLiveChat(directory, creditRain, access, debitTip, listAccounts, startedAt = Date.now(), present = messages => messages, showHistoryDate = () => true, payRain, rainSettings = () => ({})) {
   const file = path.join(directory, 'live-chat.json');
   const listeners = new Set();
   let nextRainAt = Math.floor(startedAt / rainInterval) * rainInterval + rainInterval;
@@ -124,7 +124,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
       online: accounts.size,
       nextRainAt,
       rainOpensAt: nextRainAt - rainJoinWindow,
-      rainCents: rainCents + (room.tipPool ?? 0),
+      rainCents: (rainSettings().amount ?? defaultRainCents) + (room.tipPool ?? 0),
       entered: entriesFor(room).length,
       names: [...mentionable(accounts).values()].map(account => account.name).sort((a, b) => a.localeCompare(b))
     };
@@ -360,7 +360,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
 
   function tip(account, command, id, now = Date.now()) {
     const cents = parseTipAmount(command.replace(/^\/tiprain\s*/i, '').replace(/^\$/, ''));
-    if (!Number.isSafeInteger(cents) || cents < minTip) return { status: 400, message: 'Use /tiprain 1.00 or a larger amount.' };
+    if (!Number.isSafeInteger(cents) || cents < 1) return { status: 400, message: 'Enter a valid Rain tip.' };
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id || '')) return { status: 400, message: 'Submit this tip from the chat panel.' };
     const room = read();
     if (room.mutes?.[account.id]) return muteRejection;
@@ -369,11 +369,14 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     const prior = room.tipReceipts?.[id];
     if (prior) return prior.account === account.id && prior.cents === cents ? { tipped: cents }
       : { status: 409, message: 'This tip request was already used.' };
+    const settings = rainSettings();
+    const minimum = settings.tipMinimum ?? minTip;
+    if (cents < minimum) return { status: 400, message: 'The minimum Rain tip is ' + dollars(minimum) + '.' };
     const wait = (room.recentPosts?.[account.id]?.date ?? -Infinity) + sendInterval - now;
     if (wait > 0) return { status: 429, retryAfterMs: wait, message: 'Wait 3 seconds between messages.' };
     tick(now);
     const updated = read();
-    if (!Number.isSafeInteger((updated.tipPool ?? 0) + cents + rainCents)) return { status: 409, message: 'The Rain pool is at its limit.' };
+    if (!Number.isSafeInteger((updated.tipPool ?? 0) + cents + (settings.amount ?? defaultRainCents))) return { status: 409, message: 'The Rain pool is at its limit.' };
     updated.pendingTip = { id, account: account.id, ...authorFor(account), cents, timestamp: now };
     save(updated);
     return finishTip(updated);
@@ -445,6 +448,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     if (finishTip(room).pending) return;
     const timestamp = nextRainAt;
     const tips = room.tipPool ?? 0;
+    const rainCents = rainSettings().amount ?? defaultRainCents;
     const eligible = eligibleAccounts(room, rainCents + tips, timestamp);
     if (eligible.length) {
       const count = eligible.length;
@@ -465,7 +469,7 @@ function createLiveChat(directory, creditRain, access, debitTip, listAccounts, s
     finishRain();
   }
 
-  return { connect, post, join, tip, tipPlayer, remove, tick, suggest, review, accept, setMute, muted, mutedAccounts, messageAuthor };
+  return { refreshRain: () => broadcast('presence', presence()), connect, post, join, tip, tipPlayer, remove, tick, suggest, review, accept, setMute, muted, mutedAccounts, messageAuthor };
 }
 
 module.exports = { createLiveChat, chatAccess, trackChatWager, battleWagerWindow, rainWagerWindow: rainWindow };
