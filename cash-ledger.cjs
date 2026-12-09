@@ -83,6 +83,9 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       PRIMARY KEY(code, account)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS cash_promo_claims_account ON cash_promo_claims(account, created_at);
+    CREATE TABLE IF NOT EXISTS cash_free_battle_entry (
+      account TEXT PRIMARY KEY, battle_id TEXT NOT NULL, joined_at INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_rain_tips (
       id TEXT PRIMARY KEY, account TEXT NOT NULL, cents INTEGER NOT NULL
     );
@@ -243,6 +246,26 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     UNION ALL SELECT 1 FROM cash_orders
     WHERE account = ? AND kind = 'deposit' AND status = 'confirmed' AND confirmed_at BETWEEN ? AND ?
     LIMIT 1`);
+  const depositsInWindow = db.prepare(`SELECT cents FROM cash_manual
+    WHERE account = ? AND kind = 'deposit' AND status = 'approved' AND decided_at BETWEEN ? AND ?
+    UNION ALL SELECT cents FROM cash_orders
+    WHERE account = ? AND kind = 'deposit' AND status = 'confirmed' AND confirmed_at BETWEEN ? AND ?`);
+  function meetsDepositRequirement(account, minimum, since, until) {
+    return depositsInWindow.all(account, since, until, account, since, until)
+      .reduce((total, row) => total + BigInt(row.cents), 0n) >= BigInt(minimum);
+  }
+  const recentFreeBattleEntry = db.prepare('SELECT battle_id, joined_at FROM cash_free_battle_entry WHERE account = ?');
+  const saveFreeBattleEntry = db.prepare(`INSERT INTO cash_free_battle_entry VALUES (?, ?, ?)
+    ON CONFLICT(account) DO UPDATE SET battle_id=excluded.battle_id, joined_at=excluded.joined_at`);
+  function recordFreeBattleEntry(account, battleId) {
+    return atomic(() => {
+      const at = now();
+      const prior = recentFreeBattleEntry.get(account);
+      if (prior && at - prior.joined_at < 24 * 60 * 60 * 1000) return prior.battle_id === battleId;
+      saveFreeBattleEntry.run(account, battleId, at);
+      return true;
+    });
+  }
   const getPromo = db.prepare('SELECT * FROM cash_promo_codes WHERE code = ?');
   const insertPromo = db.prepare('INSERT INTO cash_promo_codes VALUES (?, ?, ?, ?, ?, ?, NULL)');
   const disablePromo = db.prepare('UPDATE cash_promo_codes SET disabled_at = COALESCE(disabled_at, ?) WHERE code = ?');
@@ -749,8 +772,8 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     });
   }
 
-  function playMultiplayerBattle({ id, treasury, players, stake, maximum, signature }, draw) {
-    ensure(orderPattern.test(id) && Number.isSafeInteger(stake) && stake > 0 &&
+  function playMultiplayerBattle({ id, treasury, players, stake, maximum, signature, free = false }, draw) {
+    ensure(orderPattern.test(id) && Number.isSafeInteger(stake) && (free ? stake === 0 : stake > 0) &&
       Number.isSafeInteger(maximum) && maximum >= 0, 'Invalid battle stake or payout.');
     ensure(players.length >= 2 && new Set(players.map(player => player.account)).size === players.length &&
       players.every(player => player.account !== treasury), 'Invalid battle players.');
@@ -797,7 +820,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     managePromo, redeemPromo, debitRainTip, settleRainDrop, listPromos: () => listPromos.all(),
     promoHistory: account => listPromoClaims.all(account), transferTip,
     tipHistory: account => listTips.all(account, account),
-    hasApprovedDeposit, claimWelcome,
+    hasApprovedDeposit, meetsDepositRequirement, recordFreeBattleEntry, claimWelcome,
     welcomeClaim: account => JSON.parse(getWelcomeClaim.get(account)?.result ?? 'null'),
     stakedSince: (account, since, date) => recentWagers.all(account, since, date, account, since, date)
       .reduce((sum, row) => sum + BigInt(row.stake), 0n),

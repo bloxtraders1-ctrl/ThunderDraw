@@ -825,3 +825,10 @@ span:has(> .td-open-label) > :not(.td-open-label) { display: none; }
 
 [data-td-join-status]:empty { display: none; }
 [data-td-join-status] { margin: 0; color: #bdc9d4; }
+
+.td-battle-categories { display: flex; flex-wrap: wrap; gap: 8px; }
+.td-battle-categories a { padding: 8px 12px; border-radius: 6px; color: #bdc9d4; background: #222c34; }
+.td-battle-categories a[aria-current="page"] { background: #304956; color: #eef8fc; font-weight: 700; }
+body[data-td-battle-category="free"]:not([data-td-free-create]) [data-testid="battle-list-toolbar"] a[href*="/create"] { display: none; }
+[data-testid="battle-list-action-column"]:has(.td-free-battle-requirement) { position: relative; padding-top: 18px; }
+.td-free-battle-requirement { position: absolute; right: 12px; top: 3px; color: #bdc9d4; font-size: 11px; }

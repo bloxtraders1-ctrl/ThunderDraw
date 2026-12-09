@@ -1140,17 +1140,19 @@ async function battleRoom(id) {
   const teams = seatGroups.flatMap((seats, team) => Array(seats).fill(team));
   const seatCount = teams.length;
   const sponsorship = battle.sponsorship;
+  const freeBattle = battle.freeBattle;
+  const lobbyHref = freeBattle ? '/en/case-battles?category=free' : '/en/case-battles';
   let joinedPlayers = new Map((battle.joinedSeats ?? []).map(({ seat, name }) => [seat, name]));
-  const occupied = seat => joinedPlayers.has(seat) || Boolean(result) || (seat === 0 && !sponsorship) || calledBots.has(seat);
-  const nameOf = seat => seat === 0 && sponsorship && !result ? 'Funded seat' : seat === 0 && !canStart ? 'Host'
-    : result?.players[seat] ?? joinedPlayers.get(seat) ?? (seat === 0 ? 'You' : occupied(seat) ? 'Bot ' + seat : 'Open seat');
+  const occupied = seat => joinedPlayers.has(seat) || Boolean(result) || (seat === 0 && !sponsorship && !freeBattle) || calledBots.has(seat);
+  const nameOf = seat => seat === 0 && sponsorship && !result ? 'Funded seat' : seat === 0 && !canStart && !freeBattle ? 'Host'
+    : result?.players[seat] ?? joinedPlayers.get(seat) ?? (seat === 0 && !freeBattle ? 'You' : occupied(seat) ? 'Bot ' + seat : 'Open seat');
   const teamName = team => seatGroups[team] === 1 ? nameOf(teams.indexOf(team)) : 'Team ' + (team + 1);
   const seatStyle = seat => `--seat-color:${accents[teams[seat]]}`;
   const weightedDraw = config.mode === 'Jackpot';
   const modes = [config.mode, config.inverted && 'Crazy', config.lastChance && config.mode !== 'Terminal' && 'Last Chance'].filter(Boolean);
   const entryCost = lineup.reduce((sum, pack) => sum + pack.cents, 0);
   const borrow = battle.borrow ?? 0;
-  const cashEntry = sponsorship?.contribution ?? Math.ceil(entryCost * (100 - borrow) / 100);
+  const cashEntry = freeBattle ? 0 : sponsorship?.contribution ?? Math.ceil(entryCost * (100 - borrow) / 100);
   const restricted = ['private', 'referrals'].includes(battle.audience);
   const audienceLabel = battle.audience === 'referrals' ? 'Players under the creator’s code' : 'Private link';
   const avatar = seat => {
@@ -1165,7 +1167,7 @@ async function battleRoom(id) {
     <header class="room-header">
       <div class="arena-width room-header-inner">
         <div class="room-heading">
-          ${back('/en/case-battles', 'Back')}
+          ${back(lobbyHref, 'Back')}
           <h1 class="battle-sr">${config.mode} battle</h1>
           <div class="mode-tags">${modes.map(mode => `<span data-mode="${mode}">${mode}</span>`).join('')}</div>
         </div>
@@ -1203,15 +1205,16 @@ async function battleRoom(id) {
         </div>
         <div class="arena-scroll" id="stage-scroll" role="region" aria-label="Player lanes" data-seat-count="${seatCount}" style="--seats:${seatCount}"><div class="room-stage seats" id="room-stage"></div></div>
         <div class="arena-controls">
-          <button class="arena-primary recreate-battle" id="recreate-battle" type="button"${sponsorship ? ' hidden style="display:none"' : ''}>Recreate ${money(cashEntry)}</button>
+          <button class="arena-primary recreate-battle" id="recreate-battle" type="button"${sponsorship || freeBattle ? ' hidden style="display:none"' : ''}>Recreate ${money(cashEntry)}</button>
           <button class="arena-primary" id="play" type="button">Start with bots</button>
           ${battle.requiresSignIn ? '<a class="td-battle-suggest-trigger" href="/en/account?auth=signin" data-auth-open="signin">Sign in to join</a>' : ''}
           ${canStart && !preview && !restricted ? `<button class="td-battle-suggest-trigger" data-battle-share="${escape(id)}" type="button" hidden>Share win in chat</button>` : ''}
-          ${sponsorship || restricted ? '<button class="td-battle-suggest-trigger" id="copy-battle-link" type="button">Copy battle link</button>' : ''}
+          ${sponsorship || restricted || freeBattle ? '<button class="td-battle-suggest-trigger" id="copy-battle-link" type="button">Copy battle link</button>' : ''}
           ${battle.canCancel ? `<button class="td-battle-suggest-trigger" data-battle-seat-action="cancel" type="button">${sponsorship ? 'Cancel and refund' : 'Cancel battle'}</button>` : ''}
           ${battle.canJoin ? '<button class="td-battle-suggest-trigger" data-battle-seat-action="join" type="button">Join battle · ' + money(cashEntry) + '</button>' : ''}
           ${battle.canLeave ? '<button class="td-battle-suggest-trigger" data-battle-seat-action="leave" type="button">Leave battle</button>' : ''}
         </div>
+        ${freeBattle ? `<p class="td-battle-agreement">Free entry${freeBattle.minDeposit ? ' · Requires ' + money(freeBattle.minDeposit) + ' in approved deposits in the past 24 hours' : ''}</p>` : ''}
         ${sponsorship ? `<p class="td-battle-agreement">${escape(sponsorship.sponsor)} funded ${sponsorship.percent}% · ${money(sponsorship.covered)} covered · Player pays ${money(cashEntry)}</p>` : ''}
         ${restricted ? `<p class="td-battle-agreement">${audienceLabel}</p>` : ''}
         ${borrow ? `<p class="td-battle-agreement">Full entry ${money(entryCost)} · You keep ${100 - borrow}% of any payout before commission</p>` : ''}
@@ -1423,7 +1426,7 @@ async function battleRoom(id) {
     app.classList.add('is-lobby');
     app.dataset.phase = phase;
     updateRound(0, 'Pack lineup');
-    const ready = result ? seatCount : calledBots.size + joinedPlayers.size + Number(!sponsorship);
+    const ready = result ? seatCount : calledBots.size + joinedPlayers.size + Number(!sponsorship && !freeBattle);
     lobbyStatus.textContent = battle.cancelled ? 'Battle cancelled' : phase === 'launching' ? 'Battle starting'
       : sponsorship ? 'Funded seat available' : ready === seatCount ? 'All seats ready' : 'Waiting for players';
     readyCount.textContent = ready + ' / ' + seatCount + ' ready';
@@ -1438,12 +1441,13 @@ async function battleRoom(id) {
           ${teamLabel ? `<small class="lobby-team">${teamLabel}</small>` : ''}
           ${ready
             ? '<small class="seat-ready-label"><span class="ready-dot"></span>Ready</small>'
-            : canStart && !sponsorship ? `<button class="call-bot" type="button" data-seat="${index}" aria-label="Call bot for seat ${index + 1}"><span aria-hidden="true">+</span> Call bot</button>` : ''}
+            : canStart && !sponsorship && !freeBattle ? `<button class="call-bot" type="button" data-seat="${index}" aria-label="Call bot for seat ${index + 1}"><span aria-hidden="true">+</span> Call bot</button>` : ''}
         </div>
       </div>`;
     }).join('');
     updateRoster();
-    button.textContent = sponsorship ? `Join and start · ${money(cashEntry)}` : ready === seatCount ? 'Start battle' : 'Start with bots';
+    button.textContent = sponsorship ? `Join and start · ${money(cashEntry)}` : ready === seatCount ? 'Start battle' : freeBattle ? 'Waiting for players' : 'Start with bots';
+    if (freeBattle) button.disabled = !canStart || ready !== seatCount;
   }
 
   function showResult(animate = false) {
@@ -1539,7 +1543,7 @@ async function battleRoom(id) {
       control.disabled = true;
       try {
         await request('/_local/battle/' + id + '/' + control.dataset.battleSeatAction, { method: 'POST' });
-        if (control.dataset.battleSeatAction === 'cancel') location.assign('/en/case-battles');
+        if (control.dataset.battleSeatAction === 'cancel') location.assign(lobbyHref);
         else location.reload();
       } catch (error) {
         showError(message, error);
@@ -1551,7 +1555,7 @@ async function battleRoom(id) {
   if (battle.joinable) {
     async function refreshSeats() {
       try {
-        if (!document.hidden && !changingSeat && (!canStart || !button.disabled) && app.dataset.phase === 'waiting') {
+        if (!document.hidden && !changingSeat && (!canStart || !button.disabled || freeBattle) && app.dataset.phase === 'waiting') {
           const current = await request('/_local/battle/' + id);
           if (current.result || current.cancelled ||
               JSON.stringify([current.joinedSeats, current.bots]) !== JSON.stringify([battle.joinedSeats, battle.bots])) {
@@ -1581,7 +1585,7 @@ async function battleRoom(id) {
   };
 
   function lockWaitingControls(locked) {
-    button.disabled = locked;
+    button.disabled = locked || Boolean(freeBattle && (!canStart || joinedPlayers.size !== seatCount));
     stage.querySelectorAll('.call-bot').forEach(action => { action.disabled = locked; });
   }
 
@@ -1699,7 +1703,7 @@ async function battleRoom(id) {
 
   button.toggleAttribute('data-td-spectator', !canStart);
   button.onclick = playBattle;
-  if (canStart && !sponsorship && !result && calledBots.size + 1 === seatCount) void playBattle();
+  if (canStart && !sponsorship && !freeBattle && !result && calledBots.size + 1 === seatCount) void playBattle();
 }
 
 async function start() {

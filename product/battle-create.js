@@ -2,7 +2,8 @@
 
 (() => {
   const context = JSON.parse(document.getElementById('td-create-settings').textContent);
-  const defaults = { borrow: 0, sponsor: 0, audience: 'public' };
+  const defaults = { borrow: 0, sponsor: 0, audience: 'public',
+    freeBattle: context.canCreateFree && context.freeSelected ? '1' : '', minDeposit: '' };
   const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
   const money = cents => dollars.format(cents / 100);
   let receipt;
@@ -23,6 +24,7 @@
   }
 
   function amount(settings, price) {
+    if (settings.freeBattle) return 0;
     const full = Math.round(price * 100);
     const cents = settings.sponsor ? Math.floor(full * settings.sponsor / 100)
       : Math.ceil(full * (100 - settings.borrow) / 100);
@@ -46,6 +48,24 @@
         el('span', { children: label }), el('strong', { children: value })
       ]
     });
+    const freeControls = context.canCreateFree ? group('section', { className: 'td-create-panel', children: [
+      group('label', { className: 'td-create-free-toggle', children: [
+        el('input', { type: 'checkbox', checked: Boolean(state.freeBattle), disabled: pending,
+          onChange: event => setState(event.target.checked
+            ? { ...state, freeBattle: '1', borrow: 0, sponsor: 0, audience: 'public' }
+            : { ...state, freeBattle: '', minDeposit: '' }) }),
+        el('strong', { children: 'Free Battle' })
+      ] }),
+      ...(state.freeBattle ? [
+        el('p', { children: 'Players enter for $0. The game reserve covers payouts.' }),
+        group('label', { className: 'td-create-audience', children: [
+          el('span', { children: 'Minimum approved deposits in the past 24 hours (USD)' }),
+          el('input', { type: 'text', inputMode: 'decimal', placeholder: 'Optional, e.g. 50.00', value: state.minDeposit,
+            disabled: pending, onChange: event => change('minDeposit', event.target.value) })
+        ] })
+      ] : [])
+    ] }) : null;
+    if (state.freeBattle) return el('div', { className: 'td-original-create-extra', children: freeControls });
     const panel = ({ label, name, min, max, description, disabled = false, note, detail }) => {
       const value = state[name];
       const on = value > 0;
@@ -83,6 +103,7 @@
     const fundingNote = context.usedToday ? 'Daily funding already used. Resets at midnight UTC.'
       : maxSponsor === 50 ? 'Streamer limit: one funded battle per UTC day, up to 50%.' : '';
     return group('div', { className: 'td-original-create-extra', children: [
+      freeControls,
       group('div', { className: 'td-create-section-title', children: [
         el('h2', { children: 'Battle payment settings' }),
         el('p', { children: 'Borrow and funded battle cannot be combined.' })

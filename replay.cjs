@@ -479,6 +479,23 @@ function settleBattleWallet(walletPath, room, stake, roll, account) {
 }
 
 function settleCashBattle(wallet, room, stake, roll, account) {
+  if (room.freeBattle) {
+    const seats = room.seats ?? [];
+    try {
+      return cashLedger.playMultiplayerBattle({ id: room.id, treasury: cashLedgerModule.gameReserveAccount,
+        players: seats, stake: 0, maximum: localBattles.maximumPool(room), free: true,
+        signature: JSON.stringify(seats.map(({ account, seat }) => [account, seat])) }, () => {
+        if (seats.some(player => !profiles.get(player.account) || accountHold(readLocalWallet(accountWalletPath(player.account))))) {
+          throw new cashLedgerModule.CashLedgerError('A player is currently unable to enter this battle.');
+        }
+        const result = roll();
+        return { result, payouts: seats.map(({ seat }) => result.result.payouts[seat]) };
+      });
+    } catch (error) {
+      if (error instanceof cashLedgerModule.CashLedgerError) return battleOpenError(error.message);
+      throw error;
+    }
+  }
   const borrow = room.borrow ?? 0;
   if (room.seats?.length) {
     const seats = [{ account: account.id, seat: 0 }, ...room.seats];
@@ -807,8 +824,12 @@ const localBattles = require('./local-battles.cjs')(catalog, originalPrices, pat
 const visibleBattle = room => !activityReset?.hiddenRooms.has(room.id) && showHistoryDate(room.settledAt ?? room.createdAt);
 const visibleBattles = () => localBattles.list().filter(visibleBattle);
 const publicBattle = room => !room.cancelled && (room.audience ?? 'public') === 'public';
-const waitingBattle = room => !room.result && !room.cancelled &&
-  !(room.cashPlay && cashLedger?.hasBattleSettlement(room.ownerId, room.id));
+const battleSettledInLedger = room => {
+  const participant = room.freeBattle ? room.seats?.[0]?.account : room.ownerId;
+  return Boolean(room.cashPlay && participant && cashLedger?.hasBattleSettlement(participant, room.id));
+};
+const waitingBattle = room => !room.result && !room.cancelled && !battleSettledInLedger(room);
+const freeBattleDepositWindow = 24 * 60 * 60 * 1000;
 const lobbyBattles = () => localBattles.list().filter(room =>
   !activityReset?.hiddenRooms.has(room.id) && publicBattle(room) && waitingBattle(room));
 
@@ -944,7 +965,7 @@ function joinableBattle(room) {
 
 function battleHasOpenSeat(room) {
   const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
-  return joinableBattle(room) && (room.bots?.length ?? 0) + (room.seats?.length ?? 0) + 1 < count;
+  return joinableBattle(room) && (room.bots?.length ?? 0) + (room.seats?.length ?? 0) + Number(!room.freeBattle) < count;
 }
 
 function viewerHasBattleSeat(room, account) {
@@ -955,10 +976,10 @@ function roomView(room, account) {
   const view = localBattles.view(room);
   const ownsRoom = Boolean(room.ownerId && room.ownerId === account?.id);
   const ownSeat = room.seats?.find(player => player.account === account?.id);
-  const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : ownsRoom || Boolean(ownSeat);
+  const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : (!room.freeBattle && ownsRoom) || Boolean(ownSeat);
   const canJoin = battleHasOpenSeat(room);
   view.joinable = joinableBattle(room);
-  view.canJoin = Boolean(account && canJoin && !isPlayer);
+  view.canJoin = Boolean(account && canJoin && !ownsRoom && !isPlayer);
   view.canLeave = Boolean(view.joinable && ownSeat);
   view.joinedSeats = (room.seats ?? []).map(({ seat, name }) => ({ seat, name }));
   view.viewerSeat = ownSeat?.seat ?? (isPlayer ? 0 : null);
@@ -1174,10 +1195,10 @@ const homePaymentCopy = [
     'View the wallet for current payment availability.'],
 ];
 
-function battleCreateAssets(account) {
+function battleCreateAssets(req, account, freeSelected) {
   const policy = hostedDemoOnly ? { max: 0 } :
     account ? sponsorPolicy(account, readLocalWallet(accountWalletPath(account.id))) : { max: 100 };
-  const settings = JSON.stringify({ ...policy, player: account?.privateProfile ? 'Private player' : account?.name ?? '' }).replace(/</g, '\\u003c');
+  const settings = JSON.stringify({ ...policy, canCreateFree: canAdmin(req, account) && cashGameEnabled('battle'), freeSelected, player: account?.privateProfile ? 'Private player' : account?.name ?? '' }).replace(/</g, '\\u003c');
   return '<link rel="stylesheet" href="/_local/battle-create.css"><script id="td-create-settings" type="application/json">' +
     settings + '</script><script src="/_local/battle-create.js"></script>';
 }
@@ -1374,6 +1395,9 @@ const server = http.createServer(async (req,res) => {
       }
       if (route === '/en/case-battles') {
         html = html.replace('</head>', '<link rel="stylesheet" href="/_local/arena.css"></head>');
+        const category = url.searchParams.get('category') === 'free' ? 'free' : 'paid';
+        const createFree = canAdmin(req, account) && cashGameEnabled('battle');
+        html = html.replace(/<body\b/i, '<body data-td-battle-category="' + category + '"' + (createFree ? ' data-td-free-create' : ''));
       }
       if (!html.includes('data-td-room')) html=html.replace('</head>', '<script defer src="/_local/native.js"></script><link rel="stylesheet" href="/_local/pack-motion.css"><script defer src="/_local/pack-motion.js"></script><link rel="icon" href="/bolt.webp"><style>img[data-td-pack]{object-fit:contain!important;background:#21272c;border-radius:6px}nav a:has(img[data-td-brand]){flex-shrink:0}nav img[data-td-brand]{width:110px!important;min-width:110px;height:29px!important;object-fit:contain!important}[data-testid=mystery-box-list-card] img{padding:4px 3px 22px;object-fit:contain!important}img.item-image[src*=\"/_local/vouchers/\"]{padding-inline:3px}div:has(>[data-testid=live-drop-opener-avatar])>img[src*=\"/_local/vouchers/\"]{width:min(132px,100%)}</style></head>');
       if (route?.startsWith('/en/') || route === '/en' || route?.startsWith(creatorRacePrefix)) {
@@ -2260,7 +2284,8 @@ const server = http.createServer(async (req,res) => {
             walletPages.walletPage(wallet, message, false, activeDepositAddresses(depositSettings()), tab)));
         }
         const affiliate = route === '/en/affiliate' ? affiliateStats(account, wallet) : null;
-        const completedBattles = visibleBattles().filter(room => ((room.playerId ?? room.ownerId) === account.id || room.seats?.some(player => player.account === account.id)) && room.result);
+        const completedBattles = visibleBattles().filter(room => room.result &&
+          ((!room.freeBattle && (room.playerId ?? room.ownerId) === account.id) || room.seats?.some(player => player.account === account.id)));
         const title = accountPages.profileTitle(route);
         return send(200, 'text/html; charset=utf-8', documentPage(title,
           accountPages.profilePage(account, profileWallet(wallet, account), affiliate, local, route, status, completedBattles, url.searchParams)));
@@ -2804,12 +2829,15 @@ const server = http.createServer(async (req,res) => {
         }
         const recreate = localApi[2] === 'recreate';
         const action = localApi[2];
+        if (room.freeBattle && (recreate || localApi[3] !== undefined)) {
+          return send(403, 'application/json', '{"message":"Free battles use player seats only. Create a new free battle from the lobby."}');
+        }
         if (['cancel', 'join', 'leave'].includes(action)) {
           const reject = (status, message) => send(status, 'application/json', JSON.stringify({ message }));
           if (!account) return reject(401, 'Sign in to use this battle.');
           if (action === 'cancel' && room.ownerId !== account.id) return reject(403, 'Only the creator can cancel this battle.');
           if (action === 'cancel' && room.cancelled) return json(roomView(room, account));
-          if (room.result || room.cancelled || (room.cashPlay && cashLedger?.hasBattleSettlement(room.ownerId, room.id))) {
+          if (!waitingBattle(room)) {
             return reject(409, 'This battle is already closed.');
           }
           if (action === 'cancel') return json(roomView(localBattles.save({ ...room, cancelled: true }), account));
@@ -2822,12 +2850,21 @@ const server = http.createServer(async (req,res) => {
           if (existing) return json(roomView(room, account));
           const hold = accountHold(readLocalWallet(walletPath));
           if (hold) return reject(hold.status, hold.error);
+          const minimum = room.freeBattle?.minDeposit ?? 0;
+          const now = Date.now();
+          if (minimum && !cashLedger.meetsDepositRequirement(account.id, minimum, now - freeBattleDepositWindow, now)) {
+            return reject(403, 'This battle requires ' + wagering.dollars(minimum) + ' in approved deposits in the past 24 hours.');
+          }
           const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
-          const seat = Array.from({ length: count - 1 }, (_, index) => index + 1)
+          const first = room.freeBattle ? 0 : 1;
+          const seat = Array.from({ length: count - first }, (_, index) => index + first)
             .find(index => !room.bots?.includes(index) && !seats.some(player => player.seat === index));
           if (seat === undefined) return reject(409, 'This battle has no open seats.');
           const terms = cashTerms(localBattles.entryCost(room), 0, room.borrow ?? 0);
-          if (cashLedger.balance(account.id).available < terms.stake) return reject(409, 'Your cash wallet cannot cover the battle entry.');
+          if (!room.freeBattle && cashLedger.balance(account.id).available < terms.stake) return reject(409, 'Your cash wallet cannot cover the battle entry.');
+          if (room.freeBattle && !cashLedger.recordFreeBattleEntry(account.id, room.id)) {
+            return reject(403, 'This free battle is unavailable for your account.');
+          }
           const name = account.privateProfile ? 'Private player' : account.name;
           return json(roomView(localBattles.save({ ...room, seats: [...seats, { account: account.id, seat, name }] }), account));
         }
@@ -2842,6 +2879,9 @@ const server = http.createServer(async (req,res) => {
         const hold = accountHold(wallet);
         if (hold && (recreate || !wallet.battleSettlements?.[room.id])) {
           return send(hold.status, 'application/json', JSON.stringify({ message: hold.error }));
+        }
+        if (room.freeBattle && !canAdmin(req, account)) {
+          return send(403, 'application/json', '{"message":"Only an administrator can start this free battle."}');
         }
         const cashAvailable = Boolean(account && cashGameEnabled('battle'));
         if (recreate) {
@@ -3086,6 +3126,16 @@ const server = http.createServer(async (req,res) => {
         const percent = fields.get('sponsor') ?? '0';
         if (!/^(?:0|[1-9][0-9]?|100)$/.test(percent)) throw Error('Choose a funding share from 0% to 100%.');
         const setup = localBattles.draft(fields, req.headers['x-local-battle-mode']);
+        const free = fields.get('freeBattle') === '1';
+        const deposit = fields.get('minDeposit')?.trim() || '0';
+        const minDeposit = parseDollars(deposit);
+        if (free && !canAdmin(req, creator)) {
+          return send(403, 'application/json', '{"message":"Only administrators can create free battles."}');
+        }
+        if (free && (!cashGameEnabled('battle') || audience !== 'public' || setup.borrow || Number(percent) || fields.get('playMode') === 'demo')) {
+          throw Error('Free battles require cash play and public seats. Turn off Borrow and other funding options.');
+        }
+        if (free && minDeposit === null) throw Error('Enter a valid minimum deposit amount.');
         const demoRequested = fields.get('playMode') === 'demo';
         const cashRoom = Boolean(creator && cashGameEnabled('battle') && !demoRequested);
         if (!creator && cashGameEnabled('battle') && !demoRequested && !Number(percent)) {
@@ -3095,8 +3145,27 @@ const server = http.createServer(async (req,res) => {
         if (hostedDemoOnly && !cashRoom && setup.borrow) throw Error('Borrow is available for cash battles.');
         if (Number(percent) && setup.borrow) throw Error('Choose funding or Borrow for this battle.');
         if (!creator && (audience !== 'public' || setup.borrow || Number(percent))) throw Error('Sign in to use these battle settings.');
-        const room = Number(percent) ? sponsoredRoom(creator, setup, audience, Number(percent), fields.get('requestId'))
-          : localBattles.create(setup, creator?.id, audience, hostedDemoOnly && !cashRoom, cashRoom);
+        let room;
+        if (free) {
+          const requestId = fields.get('requestId');
+          if (!openRequestId.test(requestId || '')) throw Error('Refresh Create Battle and try again.');
+          const id = battleId(creator.id + ':free:' + requestId);
+          const signature = JSON.stringify([setup.settings, minDeposit]);
+          const existing = localBattles.find(id);
+          if (existing && existing.freeBattleSignature !== signature) throw Error('This create request was already used.');
+          if (existing) room = existing;
+          else {
+            room = { ...localBattles.fromSetup(setup, creator.id, 'public', id), cashPlay: true,
+              freeBattle: { minDeposit }, freeBattleSignature: signature };
+            if (cashLedger.reserveOverview().available < localBattles.maximumPool(room)) {
+              throw Error('The game reserve cannot cover the maximum payout for this free battle.');
+            }
+            localBattles.save(room);
+          }
+        } else {
+          room = Number(percent) ? sponsoredRoom(creator, setup, audience, Number(percent), fields.get('requestId'))
+            : localBattles.create(setup, creator?.id, audience, hostedDemoOnly && !cashRoom, cashRoom);
+        }
         if (room.error) return send(room.status, 'application/json', JSON.stringify({ code: room.status, message: room.error }));
         res.setHeader('X-Local-Battle-Location','/en/case-battles/' + room.id);
         return json({code:100000,message:'OK',data:{uuid:room.id}});
@@ -3115,7 +3184,7 @@ const server = http.createServer(async (req,res) => {
         if (documentRoute !== remote.pathname) {
           res.writeHead(302,{Location:documentRoute+url.search}); return res.end();
         }
-        const scripts = nav + (documentRoute.endsWith('/create') ? battleCreateAssets(account) : '');
+        const scripts = nav + (documentRoute.endsWith('/create') ? battleCreateAssets(req, account, url.searchParams.get('free') === '1') : '');
         return send(200,'text/html; charset=utf-8',localize(mirrorPage(documentRoute)).replace('<head>','<head>'+scripts));
       }
       const asset = remote.origin === original && mirrorAssets.get(remote.pathname);
@@ -3135,14 +3204,15 @@ const server = http.createServer(async (req,res) => {
         const picked=config.ids.map(id=>displayById.get(String(id)));
         const n=formats[config.format].flat().reduce((a,b)=>a+b,0);
         const players = result ? result.players.map((name, seat) => ({ name, seat }))
-          : room.sponsorship ? [] : [{ name: 'You', seat: 0 }, ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
+          : room.sponsorship ? [] : [...(room.freeBattle ? [] : [{ name: 'You', seat: 0 }]), ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
             ...bots.map(seat => ({ name: 'Bot ' + seat, seat }))];
         const openedAmount = ((result?.pool ?? 0) / 100).toFixed(2);
         const fullEntry = localBattles.entryCost(room);
-        const entry = room.sponsorship?.contribution ?? cashTerms(fullEntry, 0, room.borrow ?? 0).stake;
+        const entry = room.freeBattle ? 0 : room.sponsorship?.contribution ?? cashTerms(fullEntry, 0, room.borrow ?? 0).stake;
         const hasSeat = viewerHasBattleSeat(room, viewer);
         const open = battleHasOpenSeat(room);
-        return {uuid:id,title:config.mode,num:n,join:players.length,bean:(fullEntry / 100).toFixed(2),
+        return {uuid:id,title:config.mode,num:n,join:players.length,bean:((room.freeBattle ? 0 : fullEntry) / 100).toFixed(2), free_battle: Boolean(room.freeBattle),
+          deposit_requirement: room.freeBattle?.minDeposit ?? 0,
           entry_bean: (entry / 100).toFixed(2), can_join: Boolean(viewer && open && !hasSeat),
           open_only: hasSeat || (!open && !room.sponsorship),
           created_at:new Date(createdAt).toISOString(),sum_bean:openedAmount,win_bean:openedAmount,
@@ -3210,16 +3280,20 @@ const server = http.createServer(async (req,res) => {
           data = data.replace('if(0===R.length)return;if(!O.current)',
             'if(Array.isArray(j)){const ids=new Set(R.map(drop=>drop.id));P(items=>items.filter(drop=>ids.has(drop.id)));E(items=>items.filter(drop=>ids.has(drop.id)));I(items=>items.filter(id=>ids.has(id)));}if(0===R.length)return;if(!O.current)')
             .replace('},[N,R]),(0,r.useEffect)(()=>{if(!N||M.length', '},[N,R,j]),(0,r.useEffect)(()=>{if(!N||M.length')
+            .replace('"resolveBattleListCards",0,function(e,a){return Array.isArray(e)&&0!==e.length?e.map',
+              '"resolveBattleListCards",0,function(e,a){const f=typeof window!=="undefined"&&new URLSearchParams(location.search).get("category")==="free";return Array.isArray(e)&&0!==e.length?e.filter(row=>Boolean(row.free_battle)===f).map')
             .replace('price:(0,r.formatBattleListPrice)(e.bean),participantGroups',
-              'price:(0,r.formatBattleListPrice)(e.bean),entryPrice:(0,r.formatBattleListPrice)(e.entry_bean??e.bean),canJoin:e.can_join,openOnly:e.open_only,participantGroups')
+              'price:(0,r.formatBattleListPrice)(e.bean),entryPrice:(0,r.formatBattleListPrice)(e.entry_bean??e.bean),canJoin:e.can_join,openOnly:e.open_only,freeBattle:e.free_battle,depositRequirement:e.deposit_requirement,participantGroups')
             .replace('children:D?(0,t.jsx)("span",{className:"relative inline-flex h-10',
               'children:D?(0,t.jsx)("span",{"data-td-join-battle":e.canJoin?e.id:void 0,className:"relative inline-flex h-10')
             .replace('children:p.rich("joinFor",{price:()=>(0,t.jsx)(s.DollarAmount,{value:e.price,className:"font-bold"})})',
-              'children:e.openOnly?p("viewBattle"):p.rich("joinFor",{price:()=>(0,t.jsx)(s.DollarAmount,{value:e.entryPrice,className:"font-bold"})})');
+              'children:e.openOnly?p("viewBattle"):e.freeBattle?"Join free":p.rich("joinFor",{price:()=>(0,t.jsx)(s.DollarAmount,{value:e.entryPrice,className:"font-bold"})})')
+            .replace('children:[(0,t.jsxs)("div",{"data-testid":"battle-list-status-slot"',
+              'children:[e.depositRequirement?(0,t.jsx)("span",{className:"td-free-battle-requirement",children:new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(e.depositRequirement/100)+" deposit · past 24 hours"}):null,(0,t.jsxs)("div",{"data-testid":"battle-list-status-slot"');
         }
         if (entry.type.includes('text/html')) {
           const room = recordedRooms.find(room => remote.pathname === '/en/case-battles/' + room.uuid);
-          data = room ? roomArchive(data,room) : data.replace('<head>','<head>'+nav+(remote.pathname.endsWith('/create') ? battleCreateAssets(account) : ''));
+          data = room ? roomArchive(data,room) : data.replace('<head>','<head>'+nav+(remote.pathname.endsWith('/create') ? battleCreateAssets(req, account, url.searchParams.get('free') === '1') : ''));
         }
       }
       return send(200,entry.type,data);

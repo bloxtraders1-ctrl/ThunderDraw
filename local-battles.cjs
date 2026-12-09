@@ -28,7 +28,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const index = rooms.findIndex(item => item.id === room.id);
     const next = index < 0 ? [room, ...rooms] : rooms.with(index, room);
     let ordinary = 0;
-    const retained = next.filter(item => item.sponsorship || (!item.result && !item.cancelled && item.seats?.length) || ++ordinary <= 50);
+    const retained = next.filter(item => item.sponsorship || (!item.result && !item.cancelled && (item.freeBattle || item.seats?.length)) || ++ordinary <= 50);
     fs.writeFileSync(file + '.tmp', JSON.stringify(retained));
     fs.renameSync(file + '.tmp',file);
     rooms = retained;
@@ -91,7 +91,10 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     if (room.result) return room;
     if (room.cancelled) return { status: 409, error: 'This battle was canceled.' };
     const seats = room.seats ?? [];
-    const bots = Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1)
+    if (room.freeBattle && seats.length !== seatCount(room.config.format)) {
+      return { status: 409, error: 'Fill every player seat before starting this free battle.' };
+    }
+    const bots = room.freeBattle ? [] : Array.from({ length: seatCount(room.config.format) - 1 }, (_, index) => index + 1)
       .filter(seat => !seats.some(player => player.seat === seat));
     const packPrices = Object.fromEntries(room.config.ids.map(id => [id, packPrice(room, id)]));
     const roll = () => {
@@ -125,7 +128,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
         .map(({ name, image, cents, weight }) => ({ name, image, cents, weight, chance: weight / pack.weight }));
       return [id, { name:pack.name, cover:pack.cover, cents:packPrice(room, id), reel }];
     }));
-    const { ownerId, playerId, seats, fairnessTicket, agreement, commissionPaid, ...details } = room;
+    const { ownerId, playerId, seats, fairnessTicket, agreement, commissionPaid, freeBattleSignature, ...details } = room;
     return { ...details, art, seatGroups: formats[room.config.format],
       ...(agreement && { agreement: { caller: agreement.caller, commission: agreement.commission, stake: agreement.stake } }),
       fairness: room.result?.fairness ?? fairness.publicProof(fairnessTicket, false) };

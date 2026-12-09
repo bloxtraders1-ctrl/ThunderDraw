@@ -28,7 +28,36 @@ async function joinBattleFromList(id, trigger) {
   }
 }
 
+function battleCategories() {
+  const category = document.body.dataset.tdBattleCategory;
+  if (!category) return;
+  const toolbar = document.querySelector('[data-testid="battle-list-toolbar"]');
+  if (!toolbar) return;
+  if (!toolbar.previousElementSibling?.classList.contains('td-battle-categories')) {
+    const categories = document.createElement('nav');
+    categories.className = 'td-battle-categories';
+    categories.setAttribute('aria-label', 'Battle categories');
+    for (const [type, label] of [['paid', 'Case Battles'], ['free', 'Free Battles']]) {
+      const link = document.createElement('a');
+      link.href = '/en/case-battles' + (type === 'free' ? '?category=free' : '');
+      link.textContent = label;
+      if (category === type) link.setAttribute('aria-current', 'page');
+      categories.append(link);
+    }
+    toolbar.before(categories);
+  }
+  const create = toolbar.querySelector('a[href*="/create"]');
+  if (create && category === 'free' && document.body.hasAttribute('data-td-free-create') &&
+      !create.dataset.tdFreeCreate) {
+    create.dataset.tdFreeCreate = '1';
+    create.href = '/en/case-battles/create?free=1';
+    const label = create.querySelector('span');
+    if (label) label.textContent = 'Create Free Battle';
+  }
+}
+
 function nativeLinks() {
+  battleCategories();
   if (/^\/en\/mystery-boxes(?:\/|$)/.test(location.pathname)) {
     document.querySelectorAll('a[href], button').forEach(control => {
       const customBox = /^create (?:a |your )?(?:custom )?(?:box|case)$/i.test(control.textContent.trim());

@@ -94,3 +94,14 @@
 @media(max-width:350px) {
   .td-create-terms { grid-template-columns:minmax(0,1fr); }
 }
+
+.td-create-free-toggle { display: flex; gap: 8px; align-items: center; }
+.td-create-free-toggle input { accent-color: #77cbe7; }
+.td-create-audience input {
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid #456478;
+  border-radius: 6px;
+  background: #192832;
+  color: #edf6fb;
+}
