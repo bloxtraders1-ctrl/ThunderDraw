@@ -487,7 +487,31 @@ dialog.td-chat-proposal-dialog { --td-info-width: 800px; --td-info-max-height: 7
   background: linear-gradient(90deg, #071520 18%, transparent 76%),
     url('/_local/chat-rain-banner.webp') right center / cover no-repeat;
 }
-.td-chat-rain-hero h3 { margin: 0; font-size: 12px; color: var(--chat-secondary); font-weight: 600; }
+.td-chat-rain-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 8px 3px 12px;
+  background: #081b2a;
+}
+.td-chat-rain-heading h3 { margin: 0; font-size: 12px; color: var(--chat-secondary); font-weight: 600; }
+.td-chat-rain-toggle {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--chat-text);
+}
+.td-chat-rain-toggle:hover { background: #284252; }
+.td-chat-rain-slide { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 180ms ease; }
+.td-chat-rain-inner { min-height: 0; overflow: hidden; }
+.td-chat-rain[data-collapsed] .td-chat-rain-slide { grid-template-rows: 0fr; }
+.td-chat-rain[data-collapsed] .td-chat-rain-toggle svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .td-chat-rain-slide { transition: none; }
+}
 .td-chat-rain-amount {
   display: block;
   margin-top: 4px;

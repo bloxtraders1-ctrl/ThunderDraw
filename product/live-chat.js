@@ -12,18 +12,27 @@
       <div><h2 id="td-chat-title">Live chat</h2><p class="td-chat-presence" data-chat-presence></p></div>
       <button type="button" class="td-ui-button td-chat-close" aria-label="Close live chat">×</button>
     </header>
-    <section class="td-chat-rain" aria-label="Chat Rain" hidden>
-      <div class="td-chat-rain-hero">
-        <h3>Chat Rain</h3>
-        <strong class="td-chat-rain-amount td-chat-money"></strong>
-        <div class="td-chat-rain-timer"><span>Drops in</span><time data-chat-countdown></time></div>
-      </div>
-      <div class="td-chat-rain-controls">
-        <div class="td-chat-rain-entry">
-          <span data-chat-entrants></span>
-          <p class="td-chat-rain-access" data-chat-rain-access role="status" hidden></p>
+    <section class="td-chat-rain" aria-labelledby="td-chat-rain-title" hidden>
+      <header class="td-chat-rain-heading">
+        <h3 id="td-chat-rain-title">Chat Rain</h3>
+        <button type="button" class="td-chat-rain-toggle" aria-expanded="true" aria-controls="td-chat-rain-content" aria-label="Collapse Chat Rain">
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10 4-4 4 4"/></svg>
+        </button>
+      </header>
+      <div class="td-chat-rain-slide" id="td-chat-rain-content">
+        <div class="td-chat-rain-inner">
+          <div class="td-chat-rain-hero">
+            <strong class="td-chat-rain-amount td-chat-money"></strong>
+            <div class="td-chat-rain-timer"><span>Drops in</span><time data-chat-countdown></time></div>
+          </div>
+          <div class="td-chat-rain-controls">
+            <div class="td-chat-rain-entry">
+              <span data-chat-entrants></span>
+              <p class="td-chat-rain-access" data-chat-rain-access role="status" hidden></p>
+            </div>
+            <button type="button" class="td-ui-button td-ui-primary td-chat-join" hidden disabled>Join Rain</button>
+          </div>
         </div>
-        <button type="button" class="td-ui-button td-ui-primary td-chat-join" hidden disabled>Join Rain</button>
       </div>
     </section>
     <div class="td-chat-scroll">
@@ -91,6 +100,11 @@
   const empty = find('[data-chat-empty]');
   const presence = find('[data-chat-presence]');
   const rain = find('.td-chat-rain');
+  const rainToggle = find('.td-chat-rain-toggle');
+  const rainContent = find('#td-chat-rain-content');
+  const rainPreferenceKey = 'td-chat-rain-collapsed';
+  let rainCollapsed = false;
+  try { rainCollapsed = localStorage.getItem(rainPreferenceKey) === '1'; } catch {}
   const countdown = find('[data-chat-countdown]');
   const rainAccess = find('[data-chat-rain-access]');
   const amount = find('.td-chat-rain-amount');
@@ -1169,6 +1183,20 @@
     input.setSelectionRange(input.value.length, input.value.length);
     updateSubmit();
     updateMentions();
+  });
+  function renderRainCollapse() {
+    rain.toggleAttribute('data-collapsed', rainCollapsed);
+    rainToggle.setAttribute('aria-expanded', String(!rainCollapsed));
+    rainToggle.setAttribute('aria-label', rainCollapsed ? 'Expand Chat Rain' : 'Collapse Chat Rain');
+    rainContent.inert = rainCollapsed;
+  }
+  renderRainCollapse();
+  rainToggle.addEventListener('click', () => {
+    const pinned = atEnd();
+    rainCollapsed = !rainCollapsed;
+    renderRainCollapse();
+    try { localStorage.setItem(rainPreferenceKey, rainCollapsed ? '1' : '0'); } catch {}
+    if (pinned) requestAnimationFrame(latest);
   });
   joinButton.addEventListener('click', async () => {
     joining = true;

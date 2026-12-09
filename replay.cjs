@@ -812,28 +812,6 @@ const waitingBattle = room => !room.result && !room.cancelled &&
 const lobbyBattles = () => localBattles.list().filter(room =>
   !activityReset?.hiddenRooms.has(room.id) && publicBattle(room) && waitingBattle(room));
 
-function waitingBattleCards(account) {
-  const owners = new Map(profiles.list().map(owner => [owner.id, owner]));
-  const streamerRoles = new Map();
-  return lobbyBattles().map(room => {
-    const owner = owners.get(room.ownerId);
-    if (owner && !streamerRoles.has(owner.id)) {
-      streamerRoles.set(owner.id, accountRole(readLocalWallet(accountWalletPath(owner.id))) === 'streamer');
-    }
-    const seats = formats[room.config.format].reduce((total, size) => total + size, 0);
-    const taken = (room.sponsorship ? 0 : 1) + (room.seats?.length ?? 0) + (room.bots?.length ?? 0);
-    const entry = cashTerms(localBattles.entryCost(room), 0, room.borrow ?? 0).stake;
-    return { id: room.id, mode: room.config.mode, format: room.config.format, seats, taken,
-      entry: room.sponsorship?.contribution ?? entry, owner: owner?.privateProfile ? 'Private player' : owner?.name ?? 'Player',
-      streamer: streamerRoles.get(room.ownerId) ?? false,
-      canJoin: Boolean(account && account.id !== room.ownerId && taken < seats && joinableBattle(room) &&
-        !room.seats?.some(player => player.account === account.id)),
-      packs: room.config.ids.slice(0, 5).map(id => {
-        const { name, cover } = displayById.get(String(id));
-        return { name, cover };
-      }), rounds: room.config.ids.length };
-  });
-}
 const utcBattleDay = now => Math.floor(now / 86_400_000);
 const battleOpenError = (message, status = 409) => ({ error: message, status });
 
@@ -964,12 +942,21 @@ function joinableBattle(room) {
     waitingBattle(room) && cashGameEnabled('battle'));
 }
 
+function battleHasOpenSeat(room) {
+  const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
+  return joinableBattle(room) && (room.bots?.length ?? 0) + (room.seats?.length ?? 0) + 1 < count;
+}
+
+function viewerHasBattleSeat(room, account) {
+  return Boolean(account && (room.ownerId === account.id || room.seats?.some(player => player.account === account.id)));
+}
+
 function roomView(room, account) {
   const view = localBattles.view(room);
   const ownsRoom = Boolean(room.ownerId && room.ownerId === account?.id);
   const ownSeat = room.seats?.find(player => player.account === account?.id);
   const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : ownsRoom || Boolean(ownSeat);
-  const canJoin = joinableBattle(room) && (room.bots?.length ?? 0) + (room.seats?.length ?? 0) + 1 < view.seatGroups.reduce((sum, size) => sum + size, 0);
+  const canJoin = battleHasOpenSeat(room);
   view.joinable = joinableBattle(room);
   view.canJoin = Boolean(account && canJoin && !isPlayer);
   view.canLeave = Boolean(view.joinable && ownSeat);
@@ -1194,7 +1181,7 @@ function battleCreateAssets(account) {
   return '<link rel="stylesheet" href="/_local/battle-create.css"><script id="td-create-settings" type="application/json">' +
     settings + '</script><script src="/_local/battle-create.js"></script>';
 }
-const nav = '<script>document.addEventListener("click",e=>{const a=e.target.closest?.("a[href]");if(!a||a.hasAttribute("data-chat-battle-review")||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;const u=new URL(a.href);if(u.origin===location.origin&&/^\\/en\\/case-battles(?:\\/|$)/.test(u.pathname)){e.preventDefault();e.stopImmediatePropagation();location.assign(u.href)}},true)</script>';
+const nav = '<script>document.addEventListener("click",e=>{const a=e.target.closest?.("a[href]");if(!a||e.target.closest?.("[data-td-join-battle]")||a.hasAttribute("data-chat-battle-review")||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;const u=new URL(a.href);if(u.origin===location.origin&&/^\\/en\\/case-battles(?:\\/|$)/.test(u.pathname)){e.preventDefault();e.stopImmediatePropagation();location.assign(u.href)}},true)</script>';
 
 
 function roomArchive(html, room) {
@@ -1385,15 +1372,8 @@ const server = http.createServer(async (req,res) => {
         html = html.replace(/<head\b[^>]*>/i, tag => tag +
           '<link rel="stylesheet" href="/_local/fairness.css"><script defer src="/_local/fairness.js"></script>');
       }
-      if (req.url.split('?')[0] === '/en/case-battles') {
-        const battleModes = Object.fromEntries(lobbyBattles().map(({ id, config, result, sponsorship }) => [id, {
-          mode: config.mode,
-          inverted: config.inverted,
-          lastChance: config.lastChance && config.mode !== 'Terminal',
-          finished: Boolean(result), funded: sponsorship?.percent
-        }]));
-        html = html.replace('</head>', '<link rel="stylesheet" href="/_local/arena.css"><script type="application/json" id="td-lobby-modes">' +
-          JSON.stringify(battleModes).replace(/</g, '\\u003c') + '</script></head>');
+      if (route === '/en/case-battles') {
+        html = html.replace('</head>', '<link rel="stylesheet" href="/_local/arena.css"></head>');
       }
       if (!html.includes('data-td-room')) html=html.replace('</head>', '<script defer src="/_local/native.js"></script><link rel="stylesheet" href="/_local/pack-motion.css"><script defer src="/_local/pack-motion.js"></script><link rel="icon" href="/bolt.webp"><style>img[data-td-pack]{object-fit:contain!important;background:#21272c;border-radius:6px}nav a:has(img[data-td-brand]){flex-shrink:0}nav img[data-td-brand]{width:110px!important;min-width:110px;height:29px!important;object-fit:contain!important}[data-testid=mystery-box-list-card] img{padding:4px 3px 22px;object-fit:contain!important}img.item-image[src*=\"/_local/vouchers/\"]{padding-inline:3px}div:has(>[data-testid=live-drop-opener-avatar])>img[src*=\"/_local/vouchers/\"]{width:min(132px,100%)}</style></head>');
       if (route?.startsWith('/en/') || route === '/en' || route?.startsWith(creatorRacePrefix)) {
@@ -2798,7 +2778,6 @@ const server = http.createServer(async (req,res) => {
       const [file,type] = localAssets[url.pathname];
       return send(200,type,fs.readFileSync(path.join(__dirname,file)));
     }
-    if (route === '/api/battles/waiting' && req.method === 'GET') return json({ rooms: waitingBattleCards(account) });
     const localApi = url.pathname.match(/^\/_local\/battle\/([a-f0-9-]{36})(?:\/(recreate|cancel|join|leave|bots\/(\d+)))?$/);
     if (localApi) {
       const room = localBattles.find(localApi[1]);
@@ -3149,6 +3128,7 @@ const server = http.createServer(async (req,res) => {
     if (remote.pathname === '/api/fight/list' && remote.host === apiHost) {
       const firstPage = Number(remote.searchParams.get('page') || 1) === 1;
       const list=JSON.parse(read(listEntry));
+      const viewer = googleAuth.session(req);
       const waiting = lobbyBattles();
       const localRows=(firstPage ? waiting : []).map(room=>{
         const {id,config,result,createdAt,bots=[]}=room;
@@ -3158,7 +3138,13 @@ const server = http.createServer(async (req,res) => {
           : room.sponsorship ? [] : [{ name: 'You', seat: 0 }, ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
             ...bots.map(seat => ({ name: 'Bot ' + seat, seat }))];
         const openedAmount = ((result?.pool ?? 0) / 100).toFixed(2);
-        return {uuid:id,title:config.mode,num:n,join:players.length,bean:(localBattles.entryCost(room)/100).toFixed(2),
+        const fullEntry = localBattles.entryCost(room);
+        const entry = room.sponsorship?.contribution ?? cashTerms(fullEntry, 0, room.borrow ?? 0).stake;
+        const hasSeat = viewerHasBattleSeat(room, viewer);
+        const open = battleHasOpenSeat(room);
+        return {uuid:id,title:config.mode,num:n,join:players.length,bean:(fullEntry / 100).toFixed(2),
+          entry_bean: (entry / 100).toFixed(2), can_join: Boolean(viewer && open && !hasSeat),
+          open_only: hasSeat || (!open && !room.sponsorship),
           created_at:new Date(createdAt).toISOString(),sum_bean:openedAmount,win_bean:openedAmount,
           status:result?3:0,mode:({Jackpot:3,Share:1,Sprint:2})[config.mode] ?? 0,finally:+config.lastChance,
           fast:speeds.indexOf(config.speed),type:+config.inverted,person_team:+!config.format.startsWith('Solo'),team_size:Math.max(0,['2v2','3v3','2v2v2'].indexOf(config.format)),
@@ -3223,7 +3209,13 @@ const server = http.createServer(async (req,res) => {
         if (remote.origin === original && remote.pathname.endsWith('/34om-q37dcvx9.js')) {
           data = data.replace('if(0===R.length)return;if(!O.current)',
             'if(Array.isArray(j)){const ids=new Set(R.map(drop=>drop.id));P(items=>items.filter(drop=>ids.has(drop.id)));E(items=>items.filter(drop=>ids.has(drop.id)));I(items=>items.filter(id=>ids.has(id)));}if(0===R.length)return;if(!O.current)')
-            .replace('},[N,R]),(0,r.useEffect)(()=>{if(!N||M.length', '},[N,R,j]),(0,r.useEffect)(()=>{if(!N||M.length');
+            .replace('},[N,R]),(0,r.useEffect)(()=>{if(!N||M.length', '},[N,R,j]),(0,r.useEffect)(()=>{if(!N||M.length')
+            .replace('price:(0,r.formatBattleListPrice)(e.bean),participantGroups',
+              'price:(0,r.formatBattleListPrice)(e.bean),entryPrice:(0,r.formatBattleListPrice)(e.entry_bean??e.bean),canJoin:e.can_join,openOnly:e.open_only,participantGroups')
+            .replace('children:D?(0,t.jsx)("span",{className:"relative inline-flex h-10',
+              'children:D?(0,t.jsx)("span",{"data-td-join-battle":e.canJoin?e.id:void 0,className:"relative inline-flex h-10')
+            .replace('children:p.rich("joinFor",{price:()=>(0,t.jsx)(s.DollarAmount,{value:e.price,className:"font-bold"})})',
+              'children:e.openOnly?p("viewBattle"):p.rich("joinFor",{price:()=>(0,t.jsx)(s.DollarAmount,{value:e.entryPrice,className:"font-bold"})})');
         }
         if (entry.type.includes('text/html')) {
           const room = recordedRooms.find(room => remote.pathname === '/en/case-battles/' + room.uuid);
