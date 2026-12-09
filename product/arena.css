@@ -832,3 +832,5 @@ span:has(> .td-open-label) > :not(.td-open-label) { display: none; }
 body[data-td-battle-category="free"]:not([data-td-free-create]) [data-testid="battle-list-toolbar"] a[href*="/create"] { display: none; }
 [data-testid="battle-list-action-column"]:has(.td-free-battle-requirement) { position: relative; padding-top: 18px; }
 .td-free-battle-requirement { position: absolute; right: 12px; top: 3px; color: #bdc9d4; font-size: 11px; }
+
+.td-battle-empty { margin: 0; padding: 16px 0; color: #bdc9d4; }

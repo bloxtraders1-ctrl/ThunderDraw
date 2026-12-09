@@ -829,6 +829,20 @@ const battleSettledInLedger = room => {
   return Boolean(room.cashPlay && participant && cashLedger?.hasBattleSettlement(participant, room.id));
 };
 const waitingBattle = room => !room.result && !room.cancelled && !battleSettledInLedger(room);
+const battleCategories = [['paid', 'Waiting'], ['free', 'Free Battles'], ['completed', 'Completed']];
+const battleCategory = value => value === 'free' || value === 'completed' ? value : 'paid';
+const battleCategoryLinks = category => '<nav class="td-battle-categories" aria-label="Battle categories">' +
+  battleCategories.map(([key, label]) => '<a href="/en/case-battles' + (key === 'paid' ? '' : '?category=' + key) +
+    '"' + (category === key ? ' aria-current="page"' : '') + '>' + label + '</a>').join('') + '</nav>';
+const recentCompletedBattleWindow = 24 * 60 * 60 * 1000;
+
+function publicLobbies(category, now = Date.now()) {
+  if (category !== 'completed') return lobbyBattles().filter(room => Boolean(room.freeBattle) === (category === 'free'));
+  return visibleBattles().filter(room => room.result && publicBattle(room) &&
+    (!hostedDemoOnly || room.cashPlay) && room.settledAt >= now - recentCompletedBattleWindow && room.settledAt <= now)
+    .sort((a, b) => b.settledAt - a.settledAt);
+}
+
 const freeBattleDepositWindow = 24 * 60 * 60 * 1000;
 const lobbyBattles = () => localBattles.list().filter(room =>
   !activityReset?.hiddenRooms.has(room.id) && publicBattle(room) && waitingBattle(room));
@@ -1394,10 +1408,16 @@ const server = http.createServer(async (req,res) => {
           '<link rel="stylesheet" href="/_local/fairness.css"><script defer src="/_local/fairness.js"></script>');
       }
       if (route === '/en/case-battles') {
-        html = html.replace('</head>', '<link rel="stylesheet" href="/_local/arena.css"></head>');
-        const category = url.searchParams.get('category') === 'free' ? 'free' : 'paid';
+        const category = battleCategory(url.searchParams.get('category'));
         const createFree = canAdmin(req, account) && cashGameEnabled('battle');
+        html = html.replace('</head>', '<link rel="stylesheet" href="/_local/arena.css">' +
+          (createFree ? '<meta name="td-free-create" content="1">' : '') + '</head>');
         html = html.replace(/<body\b/i, '<body data-td-battle-category="' + category + '"' + (createFree ? ' data-td-free-create' : ''));
+        html = html.replace('<div data-testid="battle-list-toolbar"', battleCategoryLinks(category) + '<div data-testid="battle-list-toolbar"');
+        if (category === 'free') {
+          html = html.replace(/<a\b[^>]*href="[^"]*case-battles\/create(?:\.html)?"[^>]*>[\s\S]*?<\/a>/,
+            link => createFree ? link.replace(/href="[^"]*"/, 'href="/en/case-battles/create?free=1"').replace('>Create Battle<', '>Create Free Battle<') : '');
+        }
       }
       if (!html.includes('data-td-room')) html=html.replace('</head>', '<script defer src="/_local/native.js"></script><link rel="stylesheet" href="/_local/pack-motion.css"><script defer src="/_local/pack-motion.js"></script><link rel="icon" href="/bolt.webp"><style>img[data-td-pack]{object-fit:contain!important;background:#21272c;border-radius:6px}nav a:has(img[data-td-brand]){flex-shrink:0}nav img[data-td-brand]{width:110px!important;min-width:110px;height:29px!important;object-fit:contain!important}[data-testid=mystery-box-list-card] img{padding:4px 3px 22px;object-fit:contain!important}img.item-image[src*=\"/_local/vouchers/\"]{padding-inline:3px}div:has(>[data-testid=live-drop-opener-avatar])>img[src*=\"/_local/vouchers/\"]{width:min(132px,100%)}</style></head>');
       if (route?.startsWith('/en/') || route === '/en' || route?.startsWith(creatorRacePrefix)) {
@@ -1444,6 +1464,10 @@ const server = http.createServer(async (req,res) => {
     if (/^\/(?:en\/)?mystery-boxes\/create(?:\.html)?\/?$/.test(route) && ['GET', 'HEAD'].includes(req.method)) {
       if (url.searchParams.has('_rsc') || req.headers.rsc === '1') return send(404, 'text/plain', 'Page not found.');
       return redirectTo(res, '/en/mystery-boxes');
+    }
+    if (req.method === 'GET' && /^\/en\/case-battles\/create(?:\.html)?\/?$/.test(route) &&
+        url.searchParams.get('free') === '1' && !(cashGameEnabled('battle') && canAdmin(req, googleAuth.session(req)))) {
+      return redirectTo(res, '/en/case-battles?category=free');
     }
     const capturedBattle = route.match(/^\/en\/case-battles\/([a-f0-9-]{36})\/?$/i);
     if ((hostedDemoOnly || launchHistoryStart) && capturedBattle &&
@@ -3198,8 +3222,8 @@ const server = http.createServer(async (req,res) => {
       const firstPage = Number(remote.searchParams.get('page') || 1) === 1;
       const list=JSON.parse(read(listEntry));
       const viewer = googleAuth.session(req);
-      const waiting = lobbyBattles();
-      const localRows=(firstPage ? waiting : []).map(room=>{
+      const rooms = publicLobbies(battleCategory(remote.searchParams.get('category')));
+      const localRows=(firstPage ? rooms : []).map(room=>{
         const {id,config,result,createdAt,bots=[]}=room;
         const picked=config.ids.map(id=>displayById.get(String(id)));
         const n=formats[config.format].flat().reduce((a,b)=>a+b,0);
@@ -3215,7 +3239,8 @@ const server = http.createServer(async (req,res) => {
           deposit_requirement: room.freeBattle?.minDeposit ?? 0,
           entry_bean: (entry / 100).toFixed(2), can_join: Boolean(viewer && open && !hasSeat),
           open_only: hasSeat || (!open && !room.sponsorship),
-          created_at:new Date(createdAt).toISOString(),sum_bean:openedAmount,win_bean:openedAmount,
+          created_at:new Date(createdAt).toISOString(),
+          updated_at:new Date(room.settledAt ?? createdAt).toISOString(),sum_bean:openedAmount,win_bean:openedAmount,
           status:result?3:0,mode:({Jackpot:3,Share:1,Sprint:2})[config.mode] ?? 0,finally:+config.lastChance,
           fast:speeds.indexOf(config.speed),type:+config.inverted,person_team:+!config.format.startsWith('Solo'),team_size:Math.max(0,['2v2','3v3','2v2v2'].indexOf(config.format)),
           users:players.map(({name,seat})=>({id:seat+1,user_id:seat+1,order:seat+1,user:{id:seat+1,name,avatar:battleAvatar(seat),robot:+(seat > 0 && bots.includes(seat))}})),
@@ -3224,7 +3249,7 @@ const server = http.createServer(async (req,res) => {
       });
       const count = localRows.length;
       Object.assign(list.data, { data: localRows, current_page: firstPage ? 1 : Number(remote.searchParams.get('page')), last_page: 1,
-        from: count ? 1 : null, to: count || null, total: waiting.length,
+        from: count ? 1 : null, to: count || null, total: rooms.length,
         next_page_url: null, prev_page_url: null, links: [], t1: 0, t2: 0 });
       list.data.last_page_url = list.data.first_page_url;
       return json(list);
@@ -3274,14 +3299,24 @@ const server = http.createServer(async (req,res) => {
         // The captured battle list has a third-party live feed. The local replay serves the list over HTTP.
         if (remote.origin === original && /^\/_next\/static\/immutable\/chunks\/(?:08qthn9vq48sa|2s_t36a_2al3o)\.js$/.test(remote.pathname)) {
           data = data.replace(/"BATTLE_LIST_WS_URL",0,[a-zA-Z_$][\w$]*/, '"BATTLE_LIST_WS_URL",0,""')
-            .replace('refetchInterval:!!n&&3e4', 'refetchInterval:!!n&&5e3');
+            .replace('refetchInterval:!!n&&3e4', 'refetchInterval:!!n&&5e3')
+            .replace('children:[(0,t.jsxs)("div",{"data-testid":"battle-list-toolbar"',
+              'children:[(0,t.jsx)("nav",{className:"td-battle-categories","aria-label":"Battle categories",children:' +
+              '[["paid","Waiting"],["free","Free Battles"],["completed","Completed"]].map(([key,label])=>(0,t.jsx)("a",{href:"/en/case-battles"+(key==="paid"?"":"?category="+key),"aria-current":(new URLSearchParams(location.search).get("category")??"paid")===key?"page":void 0,children:label},key))}),(0,t.jsxs)("div",{"data-testid":"battle-list-toolbar"')
+            .replace('(0,t.jsxs)(r.default,{href:"/case-battles/create",className:',
+              'new URLSearchParams(location.search).get("category")==="free"&&!document.querySelector(\'meta[name="td-free-create"]\')?null:(0,t.jsxs)(r.default,{href:new URLSearchParams(location.search).get("category")==="free"?"/case-battles/create?free=1":"/case-battles/create",className:')
+            .replace('children:e("createBattle")', 'children:new URLSearchParams(location.search).get("category")==="free"?"Create Free Battle":e("createBattle")')
+            .replace('className:"min-h-0 flex-1","aria-hidden":!0,"data-testid":"battle-list-empty"',
+              'className:"td-battle-empty","data-testid":"battle-list-empty",children:{paid:"No battles are waiting.",free:"No free battles are open.",completed:"No public battles were completed in the past 24 hours."}[new URLSearchParams(location.search).get("category")??"paid"]');
+        }
+        if (remote.origin === original && remote.pathname.endsWith('/2wjby910at5br.js')) {
+          data = data.replace('url:"/api/fight/list",method:"GET",params:Object.keys(r).length?r:void 0',
+            'url:"/api/fight/list",method:"GET",params:{...r,category:typeof location!=="undefined"?new URLSearchParams(location.search).get("category")??"paid":"paid"}');
         }
         if (remote.origin === original && remote.pathname.endsWith('/34om-q37dcvx9.js')) {
           data = data.replace('if(0===R.length)return;if(!O.current)',
             'if(Array.isArray(j)){const ids=new Set(R.map(drop=>drop.id));P(items=>items.filter(drop=>ids.has(drop.id)));E(items=>items.filter(drop=>ids.has(drop.id)));I(items=>items.filter(id=>ids.has(id)));}if(0===R.length)return;if(!O.current)')
             .replace('},[N,R]),(0,r.useEffect)(()=>{if(!N||M.length', '},[N,R,j]),(0,r.useEffect)(()=>{if(!N||M.length')
-            .replace('"resolveBattleListCards",0,function(e,a){return Array.isArray(e)&&0!==e.length?e.map',
-              '"resolveBattleListCards",0,function(e,a){const f=typeof window!=="undefined"&&new URLSearchParams(location.search).get("category")==="free";return Array.isArray(e)&&0!==e.length?e.filter(row=>Boolean(row.free_battle)===f).map')
             .replace('price:(0,r.formatBattleListPrice)(e.bean),participantGroups',
               'price:(0,r.formatBattleListPrice)(e.bean),entryPrice:(0,r.formatBattleListPrice)(e.entry_bean??e.bean),canJoin:e.can_join,openOnly:e.open_only,freeBattle:e.free_battle,depositRequirement:e.deposit_requirement,participantGroups')
             .replace('children:D?(0,t.jsx)("span",{className:"relative inline-flex h-10',
