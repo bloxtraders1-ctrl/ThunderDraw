@@ -1,6 +1,7 @@
 'use strict';
 
 const { escapeHTML } = require('./account-pages.cjs');
+const { randomUUID } = require('node:crypto');
 const { dollars, gameRates, wagerCredit, requirements } = require('./wager-policy.cjs');
 const { qualifyingDeposit, joinOfferActive, minimumVipDeposit, milestones, bountyTiers, bountyCap, currentBounty,
   monthlyMilestones, eligible, isVip, settings, maxLossback } = require('./vip.cjs');
@@ -85,7 +86,7 @@ function bountyPanel(offer, member, endsAt) {
   const assignedIndex = offer ? bountyTiers.findIndex(tier => tier.target === offer.target) : -1;
   const selected = assignedIndex < 0 ? bountyTiers.length - 1 : assignedIndex;
   const first = bountyTiers[selected];
-  const statuses = { active: 'Assigned bounty', earned: 'Target reached', credited: 'Bounty credited' };
+  const statuses = { active: 'Active bounty', earned: 'Target reached · payout pending', credited: 'Bounty credited' };
   return `<section class="td-vip-section td-vip-bounty" id="vip-bounty" aria-labelledby="vip-bounty-title">
     <header class="td-vip-section-heading"><div><h2 id="vip-bounty-title">Wager bounty</h2>
       <p>Compare qualifying wager targets and the rewards they earn.</p></div>
@@ -96,25 +97,32 @@ function bountyPanel(offer, member, endsAt) {
           <div><span>Qualifying wager target</span><output for="td-vip-bounty-target" class="td-vip-money" data-bounty-amount>${short(first.target)}</output></div>
           <div><span>Bounty reward</span><output for="td-vip-bounty-target" class="td-vip-money" data-bounty-reward>${wholeDollars(first.reward)}</output></div>
         </div>
-        <fieldset class="td-vip-bounty-picks" hidden>
+        <fieldset class="td-vip-bounty-picks" hidden${offer ? ' disabled' : ''}>
           <legend>Explore bounty tiers</legend>
           <input id="td-vip-bounty-target" type="range" min="0" max="${bountyTiers.length - 1}" step="1" value="${selected}"
             aria-label="Qualifying wager target and bounty reward">
           <div class="td-vip-bounty-stops">${bountyTiers.map(({ target, reward }, index) =>
-            `<button type="button" data-bounty-option="${index}" data-amount="${short(target)}" data-reward="${wholeDollars(reward)}"
+            `<button type="button" data-bounty-option="${index}" data-target="${target}" data-amount="${short(target)}" data-reward="${wholeDollars(reward)}"
               aria-label="${wholeDollars(target)} target, ${wholeDollars(reward)} reward" aria-pressed="${index === selected}">${short(target)}</button>`).join('')}</div>
         </fieldset>
+        ${member && !offer ? `<form method="post" action="/auth/vip-bounty" data-bounty-form>
+          <input type="hidden" name="requestId" value="${randomUUID()}">
+          <input type="hidden" name="target" value="${first.target}" data-bounty-target>
+          <p>Your selection is locked for 30 days. Only qualifying wagers settled after selection count.</p>
+          <label><input type="checkbox" required> Confirm the 30-day lock</label>
+          <button type="submit" class="${buttonClass}">Select bounty</button>
+        </form>` : ''}
       </div>
       <aside class="td-vip-bounty-side" aria-label="Member assignment and eligibility">
         ${benefitIcon('bounty')}
         ${offer ? `<h3>${statuses[offer.status]}</h3>
           <p>${money(offer.wagered ?? 0)} of ${money(offer.target)} qualified</p>
           <progress aria-label="Assigned bounty progress" value="${offer.wagered ?? 0}" max="${offer.target}"></progress>
-          <strong>${money(offer.reward)} assigned reward</strong>`
-          : `<h3>${member ? 'No bounty assigned' : 'Bounty eligibility'}</h3><p>${member
-            ? 'Your target and progress appear here once a bounty is assigned.'
-            : 'An active VIP membership and an assigned target are required.'}</p>`}
-        <p class="td-vip-reset-note">Resets <time datetime="${new Date(endsAt).toISOString()}">${resetDate.format(endsAt)} at 00:00 UTC</time></p>
+          <strong>${money(offer.reward)} bounty reward</strong>`
+          : `<h3>${member ? 'No active bounty' : 'Bounty eligibility'}</h3><p>${member
+            ? 'Select a target to activate your 30-day bounty.'
+            : 'An active VIP membership is required.'}</p>`}
+        ${offer ? `<p class="td-vip-reset-note">Locked until <time datetime="${new Date(offer.endsAt).toISOString()}">${new Date(offer.endsAt).toISOString().replace('T',' ').slice(0,16)} UTC</time></p>` : '<p class="td-vip-reset-note">30 days from selection.</p>'}
         ${popupButton('vip-eligibility', 'Eligibility Details')}
       </aside>
     </div>
@@ -185,7 +193,7 @@ function weightExamples(wagerSettings) {
 function membershipPerks(member, lossback, tiers) {
   const maxDeposit = Math.max(...tiers.map(tier => tier.rate));
   const perks = [
-    ['bounty', 'Wager bounty', 'Up to ' + money(bountyCap), 'Reach your assigned qualifying target during the calendar month.'],
+    ['bounty', 'Wager bounty', 'Up to ' + money(bountyCap), 'Reach your selected qualifying target within 30 days.'],
     ['lossback', 'Monthly lossback', member ? lossback + '%' : 'Up to ' + maxLossback + '%', 'Claim eligible net cash losses after the calendar month closes.'],
     ['deposit', 'VIP deposit bonus', 'Up to ' + maxDeposit + '%', 'Opt into bonus deposits in the wallet. The bonus cap is ' + money(bonusCap) + '.'],
     ['packs', 'Daily packs', '2×', 'VIP members can open two of each eligible daily pack on Rewards.'],
@@ -211,18 +219,18 @@ function supportingContent(account, member, approved, tiers, threshold, wagerSet
     ${popup('vip-join', 'How to Join VIP', `<ol class="td-vip-info-section td-vip-info-guide">
       <li><strong>Sign in to ThunderDraw</strong><p>Use your account to access the wallet and track rewards.</p></li>
       <li><strong>Meet the review threshold</strong><p>Make a single approved deposit of at least ${money(threshold)}.</p></li>
-      <li><strong>Wait for VIP approval</strong><p>Approved membership and assigned bounty targets appear on this page.</p></li>
+      <li><strong>Wait for VIP approval</strong><p>Approved members can select a bounty target on this page.</p></li>
       <li><strong>Track your rewards</strong><p>Review monthly rewards on VIP and open eligible daily packs on Rewards.</p></li>
     </ol><p><a class="${buttonClass}" href="${nextPage[0]}">${nextPage[1]}</a></p>`)}
     ${popup('vip-eligibility', 'VIP Eligibility', `<div class="td-vip-info-section">
       <p>${member ? 'Your VIP membership is active.' : approved ? 'A qualifying deposit has been received. Your account can be reviewed for VIP.' :
         'A single approved deposit of at least ' + money(threshold) + ' qualifies your account for VIP review.'}</p>
-      <p>Wager bounties require VIP approval and a target assigned to your account by ThunderDraw.</p>
+      <p>Wager bounties require VIP approval and a selected target.</p>
     </div>`)}
     ${popup('vip-how-bounty', 'How It Works', `<div class="td-vip-info-section">
-      <h3>Assigned targets</h3><p>ThunderDraw sets the target and its reward. The selector is a preview.</p>
-      <h3>Qualifying wagers</h3><p>Eligible cash wagers settled while the bounty is active count toward your assigned target. The contribution depends on the game and wager.</p>
-      <h3>Monthly reset and payout</h3><p>Rewards are credited when eligible wagers reach the assigned target. Progress starts fresh on the first of each month at 00:00 UTC, and the tier carries forward.</p>
+      <h3>Selected targets</h3><p>Approved VIP members can select a target. It is locked for 30 days.</p>
+      <h3>Qualifying wagers</h3><p>Eligible cash wagers settled while the bounty is active count toward your selected target. The contribution depends on the game and wager.</p>
+      <h3>30-day period and payout</h3><p>Rewards are credited once when eligible wagers reach the selected target. A new target can be selected after the 30-day period ends. Insufficient reward reserve may delay credit.</p>
       ${popupButton('vip-weights', 'Qualifying Wager Examples')}
     </div>`)}
     ${popup('vip-deposit', 'Deposit Bonus Tiers', `<div class="td-vip-info-section">
@@ -236,7 +244,7 @@ function supportingContent(account, member, approved, tiers, threshold, wagerSet
     ${popup('vip-faq', 'VIP FAQs', `<div class="td-vip-info-section td-vip-faq-copy">
       <h3>How do I qualify for VIP?</h3><p>Make a single approved deposit of at least ${money(threshold)} to qualify for VIP review.</p>
       <h3>Can a wager count for both rewards?</h3><p>Yes. Qualifying wagers settled during an active bounty contribute to both rewards.</p>
-      <h3>What happens at the monthly reset?</h3><p>Milestone and bounty progress restart on the first of each month at 00:00 UTC. Your assigned bounty tier and wallet credits carry forward.</p>
+      <h3>What happens at the monthly reset?</h3><p>Milestone progress resets on the first of each month at 00:00 UTC. Bounties use a separate 30-day period from selection.</p>
       <h3>How does monthly lossback work?</h3><p>Lossback uses eligible net cash losses during VIP play. Claim it after the UTC calendar month closes.</p>
       <h3>Does my rank reset every month?</h3><p>Your rank uses lifetime qualifying wagers and carries forward.</p>
     </div>`)}
@@ -266,7 +274,7 @@ function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], deposi
       </div>
     </header>
     <nav class="td-vip-overview" aria-label="Featured VIP benefits">
-      <a href="#vip-bounty"><span>Monthly bounty</span><strong>Up to ${money(bountyCap)}</strong></a>
+      <a href="#vip-bounty"><span>30-day bounty</span><strong>Up to ${money(bountyCap)}</strong></a>
       <a href="#vip-milestones"><span>Monthly milestones</span><strong>Up to ${money(milestones.at(-1).reward)}</strong></a>
       <a href="#vip-perks"><span>Monthly lossback</span><strong>${member ? lossback + '%' : 'Up to ' + maxLossback + '%'}</strong></a>
       <a href="#vip-perks"><span>Eligible daily packs</span><strong>2×</strong></a>
@@ -280,6 +288,7 @@ function vipPage(account, wallet, { claimed, error = '', dailyPacks = [], deposi
           <p><strong>${monthName.format(startsAt)}</strong> <span>Resets <time datetime="${new Date(endsAt).toISOString()}">${resetDate.format(endsAt)} at 00:00 UTC</time></span></p></div>
       </header>
       ${bountyPanel(assigned, member, endsAt)}
+      ${wallet.cashPendingBounties ? '<p class="td-vip-notice" role="status">An earned bounty is awaiting reward reserve funding.</p>' : ''}
       ${milestoneSection(member, wagered, credited)}
     </section>
     ${membershipPerks(member, lossback, tiers)}

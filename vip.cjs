@@ -38,9 +38,14 @@ function monthlyMilestones(wallet, now) {
 }
 
 function currentBounty(wallet, now) {
+  if (Object.hasOwn(wallet, 'cashBounty')) return wallet.cashBounty;
   const vip = wallet.vip;
   const offer = vip?.bountyOffers?.[vip.bountyOfferId];
   if (!offer || now < offer.startedAt) return null;
+  if (offer.rolling) {
+    if (now >= offer.endsAt) return null;
+    return { ...offer, status: offer.creditedAt ? 'credited' : offer.wagered >= offer.target ? 'earned' : 'active' };
+  }
   const { key, startsAt, endsAt } = monthWindow(now);
   const snapshot = vip.months?.[key]?.bounty;
   const legacyCredit = (offer.creditedAt >= startsAt && offer.creditedAt < endsAt) ? offer.creditedAt : undefined;
@@ -54,6 +59,7 @@ function currentBounty(wallet, now) {
 }
 
 function startBounty(wallet, fields, actor, now) {
+  if (!isVip(wallet)) return { status: 403, error: 'VIP access is required.' };
   const id = fields.get('requestId');
   const target = fields.get('target') || '';
   const tier = /^\d{1,10}$/.test(target) && bountyByTarget.get(Number(target));
@@ -64,16 +70,14 @@ function startBounty(wallet, fields, actor, now) {
     return offers[id].target === tier.target ? { replayed: true } : { status: 409, error: 'This request was already used.' };
   }
   const previous = currentBounty(wallet, now);
-  if (previous && (previous.wagered || previous.creditedAt || offers[vip.bountyOfferId].startedAt >= monthWindow(now).startsAt)) {
-    return { status: 409, error: 'This player already has a wager bounty for the current month.' };
+  if (previous && (previous.rolling || previous.wagered || previous.creditedAt || offers[vip.bountyOfferId].startedAt >= monthWindow(now).startsAt)) {
+    return { status: 409, error: 'The current wager bounty is locked.' };
   }
   const hold = accountHold(wallet);
   if (hold) return hold;
-  offers[id] = { ...tier, startedAt: now, monthly: true };
+  offers[id] = { ...tier, startedAt: now, endsAt: now + 30 * 86400000, rolling: true, wagered: 0 };
   vip.bountyOfferId = id;
-  const month = (vip.months ??= {})[monthKey(now)] ??= { net: '0', rate: settings(wallet).lossback };
-  month.bounty = { ...tier, startedAt: now, wagered: 0 };
-  audit(wallet, { actor, action: 'VIP monthly wager bounty assigned', cents: tier.reward, date: now });
+  audit(wallet, { actor, action: 'VIP 30-day wager bounty selected', cents: tier.reward, date: now });
   return {};
 }
 
@@ -81,7 +85,7 @@ function recordBounty(wallet, month, qualified, now) {
   const active = currentBounty(wallet, now);
   if (!active || active.creditedAt) return;
   const { target, reward: amount, startedAt, wagered } = active;
-  const bounty = month.bounty ??= { target, reward: amount, startedAt, wagered };
+  const bounty = active.rolling ? wallet.vip.bountyOffers[wallet.vip.bountyOfferId] : (month.bounty ??= { target, reward: amount, startedAt, wagered });
   if (qualified > 0) bounty.wagered = Math.min(target, bounty.wagered + qualified);
   if (bounty.wagered >= target && !reward(wallet, amount, 'VIP wager bounty credited', now).error) {
     bounty.creditedAt = now;
@@ -171,4 +175,4 @@ function adminVip(wallet, fields, actor, now) {
   return {};
 }
 
-module.exports = { qualifyingDeposit, joinOfferActive, minimumVipDeposit, maxLossback, milestones, bountyTiers, bountyCap, currentBounty, monthlyMilestones, isVip, eligible, settings, reward, recordVip, claimLossback, approveVipDeposit, adminVip };
+module.exports = { qualifyingDeposit, joinOfferActive, minimumVipDeposit, maxLossback, milestones, bountyTiers, bountyCap, currentBounty, monthlyMilestones, isVip, eligible, settings, reward, recordVip, claimLossback, approveVipDeposit, adminVip, startBounty };

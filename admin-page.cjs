@@ -47,7 +47,7 @@ const noticeText = {
   'creator-campaign-approve': 'Referral leaderboard started.',
   'creator-campaign-reject': 'Referral leaderboard declined.',
   'vip-settings': 'VIP rates updated.',
-  'vip-bounty-start': 'The monthly VIP wager bounty is active.',
+  'vip-bounty-start': 'The VIP wager bounty is active.',
   'vip-bounty': 'VIP wager bounty credited.',
   'creator-campaign-settle': 'Leaderboard prizes credited.',
 };
@@ -208,12 +208,12 @@ function userDetail(account, actor, mayAdjustCash, recentBets) {
         <p>VIP deposit bonus rates depend on the approved deposit amount when a player selects the bonus offer.</p>
         <button class="td-admin-primary">Save VIP rates</button>
       </form><form method="post" action="${adminRoute}/action">
-        <h3>Assign monthly VIP wager bounty</h3>${hidden('operation', 'vip-bounty-start')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
+        <h3>Assign 30-day VIP wager bounty</h3>${hidden('operation', 'vip-bounty-start')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
         <label>Target and reward<select name="target" required>${vip.bountyTiers.map(tier =>
           `<option value="${tier.target}">${dollars(tier.target)} target · ${dollars(tier.reward)} bounty</option>`).join('')}</select></label>
-        <p>Progress starts at zero on assignment. It resets on the first of each month at midnight UTC, and the assigned target carries forward.</p>
+        <p>Progress starts at zero. The target is locked for 30 days from selection.</p>
         ${bounty ? `<p>Latest bounty: ${escapeHTML(bounty.status)} · ${dollars(bounty.wagered)} of ${dollars(bounty.target)} · Ends ${readableDate(bounty.endsAt)} UTC.</p>` : ''}
-        <button class="td-admin-primary">Assign monthly bounty</button>
+        <button class="td-admin-primary">Assign 30-day bounty</button>
       </form><form method="post" action="${adminRoute}/action">
         <h3>Manual bounty credit</h3>${hidden('operation', 'vip-bounty')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
         <label>Amount (USD)<input name="bounty" type="number" min=".01" max="10000" step=".01" required></label>

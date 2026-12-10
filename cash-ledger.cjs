@@ -164,6 +164,13 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       CHECK(available_delta + reserved_delta + external_delta = 0),
       UNIQUE(order_id, event)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_reward_state (
+      account TEXT PRIMARY KEY, state TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_reward_credits (
+      account TEXT NOT NULL, reward_key TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents > 0),
+      created_at INTEGER NOT NULL, PRIMARY KEY(account, reward_key)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS cash_welcome_claims (
       account TEXT PRIMARY KEY NOT NULL,
       request_id TEXT,
@@ -425,6 +432,36 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     writeBalance.run(treasury, reserve.available - cents, reserve.reserved);
     writeBalance.run(account, funds.available + cents, funds.reserved);
     return funds.available + cents;
+  }
+
+  const getRewardState = db.prepare('SELECT state FROM cash_reward_state WHERE account=?');
+  const saveRewardState = db.prepare(`INSERT INTO cash_reward_state VALUES (?, ?) ON CONFLICT(account) DO UPDATE SET state=excluded.state`);
+  const getRewardCredit = db.prepare('SELECT cents FROM cash_reward_credits WHERE account=? AND reward_key=?');
+  const saveRewardCredit = db.prepare('INSERT INTO cash_reward_credits VALUES (?, ?, ?, ?)');
+  // Reward state, reserve debit, player credit and turnover are one SQLite transaction.
+  function updateRewards(account, update) {
+    ensure(accountPattern.test(account) && account !== gameReserveAccount && account !== rainEscrowAccount, 'Invalid reward account.');
+    return atomic(() => {
+      const state = JSON.parse(getRewardState.get(account)?.state ?? '{}');
+      const credit = (key, cents) => {
+        ensure(typeof key === 'string' && key.length <= 160 && Number.isSafeInteger(cents) && cents > 0 &&
+          Number.isSafeInteger(cents * requirements.reward), 'Invalid reward credit.');
+        const prior = getRewardCredit.get(account, key);
+        if (prior) { ensure(prior.cents === cents, 'Conflicting reward credit.'); return true; }
+        const funds = balance(account);
+        const reserve = balance(gameReserveAccount);
+        const turnover = bonusRemaining(account);
+        const cycle = turnover ? Math.max(turnover, getBonusCycle.get(account)?.total ?? 0) : 0;
+        if (reserve.available < cents || !Number.isSafeInteger(funds.available + cents) ||
+            !Number.isSafeInteger(cycle + cents * requirements.reward)) return false;
+        creditPromotion(account, gameReserveAccount, cents, cents * requirements.reward, 'Reward reserve unavailable.');
+        saveRewardCredit.run(account, key, cents, now());
+        return true;
+      };
+      const result = update(state, credit);
+      saveRewardState.run(account, JSON.stringify(state));
+      return result;
+    });
   }
 
   function debitRainTip({ account, id, cents }) {
@@ -914,6 +951,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     stakedSince: (account, since, date) => recentWagers.all(account, since, date, account, since, date)
       .reduce((sum, row) => sum + BigInt(row.stake), 0n),
     activityRows: account => activityRows.all(account, account),
+    updateRewards, rewardState: account => JSON.parse(getRewardState.get(account)?.state ?? '{}'),
     paymentTotals: account => paymentTotals.get(account, account),
     recentPackDrops: since => recentPackDrops.all(since),
     reserveOverview: () => ({ ...balance(gameReserveAccount), held: reserveLiability.get(gameReserveAccount).held }),

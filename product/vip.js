@@ -63,6 +63,8 @@
       if (!selected) return;
       setReadout(amount, selected.dataset.amount);
       setReadout(reward, selected.dataset.reward);
+      const target = bountyExplorer.querySelector('[data-bounty-target]');
+      if (target) target.value = selected.dataset.target;
       paintRange(range);
       range.setAttribute('aria-valuetext', selected.getAttribute('aria-label'));
       for (const button of buttons) button.setAttribute('aria-pressed', String(button === selected));

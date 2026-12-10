@@ -81,6 +81,7 @@ const { createChatPlayers, recordChatPlay, restoreChatPlayHistory } = require('.
 const { parseBorrow, cashTerms } = require('./borrow.cjs');
 const cashGames = require('./cash-games.cjs');
 const { cashActivityView } = require('./cash-activity-view.cjs');
+const cashRewards = require('./cash-rewards.cjs');
 const enrolments = new Map();
 const dataDirectory = runtimePath || __dirname;
 let cashLedgerModule;
@@ -271,6 +272,52 @@ function cashAction(account, wallet, game, id, settings) {
 function projectedCashActivity(account, cutoff = 0, onBet) {
   return cashActivityView(cashLedger.activityRows(account), wagering.wagerCredit,
     cashGames.houseQualifying, trackRaceStake, raceEpoch, monthlyRaceEpoch, cutoff, onBet);
+}
+
+function settledCashBets(id, cutoff = 0) {
+  const bets = [];
+  projectedCashActivity(id, cutoff, bet => bets.push(bet));
+  return bets;
+}
+
+function syncCashRewards(id, wallet = readLocalWallet(accountWalletPath(id)), now = Date.now(), observedAt = now) {
+  if (!hostedDemoOnly || !cashLedger) return wallet;
+  return cashLedger.updateRewards(id, (state, credit) => {
+    const total = cashRewards.calculate(state, wallet, settledCashBets(id), now, credit, observedAt);
+    return cashRewards.view(wallet, state, total, now);
+  });
+}
+
+function cashRewardWallet(id, wallet) {
+  if (!hostedDemoOnly || !cashLedger) return wallet;
+  try { return syncCashRewards(id, wallet); }
+  catch (error) {
+    console.error('Cash reward reconciliation failed:', error.message);
+    const activity = projectedCashActivity(id);
+    return cashRewards.view(wallet, cashLedger.rewardState(id), BigInt(activity.wageredExactCents), Date.now());
+  }
+}
+
+// Reconcile only after a cash settlement commits. A reward processing error
+// must never cause the already settled game to be reported as failed.
+function attachCashRewardSync(ledger) {
+  for (const method of ['playInstant', 'playGame', 'playMultiplayerBattle']) {
+    const play = ledger[method];
+    ledger[method] = (options, ...args) => {
+      const observedAt = Date.now();
+      const result = play(options, ...args);
+      if (method !== 'playMultiplayerBattle' && (result.round?.status === 'active' || result.active === true)) return result;
+      const ids = method === 'playMultiplayerBattle' ? options.players.map(p => p.account) : [options.account];
+      for (const id of ids) {
+        try { syncCashRewards(id, undefined, Date.now(), observedAt); }
+        catch (error) { console.error('Cash reward reconciliation failed:', error.message); }
+      }
+      // Individual game responses already carry the current wallet balance.
+      // Keep the existing multiplayer battle result and timing unchanged.
+      return method !== 'playMultiplayerBattle' && Object.hasOwn(result, 'balanceCents')
+        ? { ...result, balanceCents: ledger.balance(options.account).available } : result;
+    };
+  }
 }
 
 function cashStatsWallet(wallet, account, cutoff = 0, onBet) {
@@ -743,6 +790,14 @@ function avatarType(bytes) {
 function affiliateStats(account, wallet) {
   const referrals = profiles.referrals(account.id).map(referral => {
     const referredWallet = readLocalWallet(accountWalletPath(referral.id));
+    if (hostedDemoOnly && cashLedger) {
+      // Old profiles did not record when a code was bound. Prefer the first
+      // existing referral event, otherwise the recorded account creation date.
+      const since = cashRewards.referralSince(referral, referredWallet);
+      const events = cashRewards.referralEvents(settledCashBets(referral.id, since), since);
+      return { ...referral, staked: events.reduce((total, e) => total + e.cents, 0),
+        deposits: cashLedger.paymentTotals(referral.id).deposits, events, raceEligible: canRankInRace(referral, referredWallet) };
+    }
     return { ...referral, staked: referredWallet.referralStakeCents || 0, deposits: totalDeposits(referredWallet),
       events: referredWallet.referralEvents || [], raceEligible: canRankInRace(referral, referredWallet) };
   }).sort((a, b) => b.createdAt - a.createdAt);
@@ -1652,6 +1707,13 @@ const server = http.createServer(async (req,res) => {
             if (recentBets.length > 50) recentBets.pop();
           };
         } : undefined);
+        if (cashLedger && tab === 'users' && member) {
+          const entry = entries.find(item => item.id === member);
+          if (entry) {
+            const state = cashLedger.rewardState(member);
+            if (state.initialized) entry.wallet.cashBounty = cashRewards.activeBounty(state, Date.now());
+          }
+        }
         const adjustments = !tab || tab === 'activity' || tab === 'overview' ? cashLedger?.balanceAdjustments() ?? [] : [];
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
           adminPage(entries, { actor: requester.id, params, error, raceJournal, race, cashQueue, promoCodes, recentBets, adjustments,
@@ -1885,7 +1947,12 @@ const server = http.createServer(async (req,res) => {
         .depositClaims?.some(claim => claim.key === key && claim.status === 'approved'));
       const alreadySent = key => profiles.list().some(member => readLocalWallet(accountWalletPath(member.id))
         .cartTransactions?.some(receipt => receipt.payoutKey === key && receipt.status === 'sent'));
-      const change = () => updateLocalWallet(accountWalletPath(targetId), wallet => {
+      const change = () => {
+        if (hostedDemoOnly && cashLedger && operation === 'vip-bounty-start') {
+          const wallet = readLocalWallet(accountWalletPath(targetId));
+          return cashLedger.updateRewards(targetId, (state, credit) => cashRewards.select(state, wallet, settledCashBets(targetId), fields, now, credit));
+        }
+        return updateLocalWallet(accountWalletPath(targetId), wallet => {
         if (depositAction) return decideClaim(wallet, fields, requester.id, now, alreadyApproved);
         if (withdrawalAction) return decideWithdrawal(wallet, fields, requester.id, now, alreadySent);
         if (creatorAction) {
@@ -1898,6 +1965,7 @@ const server = http.createServer(async (req,res) => {
         if (operation === 'controls') return changeRoleControls(wallet, fields, requester.id, target, now);
         return adjustBalance(wallet, fields, requester.id, now);
       });
+      };
       const result = operation === 'approve' || operation === 'mark-sent'
         ? withWalletLock(path.join(accountsDirectory, '.cashier.lock'), change) : change();
       const wantsJSON = req.headers.accept === 'application/json';
@@ -2220,11 +2288,28 @@ const server = http.createServer(async (req,res) => {
     }
     if (route === '/vip' && req.method === 'GET') return redirectTo(res, '/en/vip');
     if (route === '/en/vip' && req.method === 'GET') {
-      const wallet = account ? readLocalWallet(walletPath) : {};
+      const wallet = account ? cashRewardWallet(account.id, readLocalWallet(walletPath)) : {};
       return send(200, 'text/html; charset=utf-8', documentPage('VIP Club',
         vipPage(account, wallet, { claimed: url.searchParams.get('claimed'), dailyPacks: rewardPacks,
           depositApproved: account && hasVipDeposit(wallet, account.id), wagerSettings: cashLedger?.wagerRates() }), 'data-td-vip-page',
         '<link rel="stylesheet" href="/_local/vip.css"><script defer src="/_local/vip.js"></script>'));
+    }
+    if (route === '/auth/vip-bounty' && req.method === 'POST') {
+      if (!account || req.headers.origin !== local) return send(403, 'text/plain', 'Open your ThunderDraw VIP page.');
+      const fields = await credentialFields(req);
+      const now = Date.now();
+      if (hostedDemoOnly && !cashLedger) return send(503, 'text/plain', 'Cash rewards are currently unavailable.');
+      const result = hostedDemoOnly
+        ? cashLedger.updateRewards(account.id, (state, credit) => cashRewards.select(state, readLocalWallet(walletPath), settledCashBets(account.id), fields, now, credit))
+        : updateLocalWallet(walletPath, wallet => vip.startBounty(wallet, fields, account.id, now));
+      if (result.error) {
+        route = '/en/vip';
+        return send(result.status || 409, 'text/html; charset=utf-8', documentPage('VIP Club',
+          vipPage(account, cashRewardWallet(account.id, readLocalWallet(walletPath)), { error: result.error, dailyPacks: rewardPacks,
+            depositApproved: hasVipDeposit(readLocalWallet(walletPath), account.id), wagerSettings: cashLedger?.wagerRates() }), 'data-td-vip-page',
+          '<link rel="stylesheet" href="/_local/vip.css"><script defer src="/_local/vip.js"></script>'));
+      }
+      return redirectTo(res, '/en/vip#vip-bounty');
     }
     if (route === '/auth/vip-lossback' && req.method === 'POST') {
       if (hostedDemoOnly) return send(403, 'application/json', '{"message":"Balance rewards are unavailable."}');
@@ -2264,7 +2349,7 @@ const server = http.createServer(async (req,res) => {
     if (req.method === 'GET' && /^\/en\/raffles(?:\.html|\/.*)$/.test(route)) return redirectTo(res, '/en/raffles');
     const rewardWallet = () => {
       if (!account) return {};
-      const wallet = readLocalWallet(walletPath);
+      const wallet = cashRewardWallet(account.id, readLocalWallet(walletPath));
       const hostedWelcomeClaim = cashLedger?.welcomeClaim(account.id);
       return hostedWelcomeClaim ? { ...wallet, welcomePackClaim: hostedWelcomeClaim } : wallet;
     };
@@ -2306,7 +2391,18 @@ const server = http.createServer(async (req,res) => {
         return { id: randomUUID(), items, date: now, packId: pack.id, requestId, fairness: rng.proof() };
       };
       if (hostedDemoOnly) {
-        if (action !== 'welcome' || !cashLedger) return reject(403, 'This reward is currently unavailable.');
+        if (!cashLedger) return reject(403, 'This reward is currently unavailable.');
+        if (action === 'bonuses') {
+          const wallet = readLocalWallet(walletPath);
+          const hold = accountHold(wallet);
+          if (hold) return reject(hold.status, hold.error);
+          const before = cashLedger.balance(account.id).available;
+          const updated = syncCashRewards(account.id, wallet, now);
+          const after = cashLedger.balance(account.id).available;
+          if (progression(updated).rewarded < progression(updated).level) return reject(409, 'The reward reserve cannot cover all earned bonuses yet.');
+          return wantsJSON ? json({ cents: after-before, balanceCents:after, cashBalanceCents:after }) : redirectTo(res, '/en/raffles?bonus=1');
+        }
+        if (action !== 'welcome') return reject(403, 'This reward is currently unavailable.');
         const wallet = readLocalWallet(walletPath);
         const hold = accountHold(wallet);
         if (hold) return reject(hold.status, hold.error);
@@ -3683,6 +3779,7 @@ function startManualCashier() {
   }
   cashLedgerModule = require('./cash-ledger.cjs');
   cashLedger = cashLedgerModule.openCashLedger(ledgerFile);
+  attachCashRewardSync(cashLedger);
   return [];
 }
 

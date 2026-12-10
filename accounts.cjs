@@ -101,7 +101,7 @@ function createAccounts(directory) {
       ? inviter.id : '';
     const profile = {
       ...identity, avatar: avatars[0], code, referredBy: referrer,
-      createdAt: Date.now()
+      createdAt: Date.now(), ...(referrer ? { referredAt: Date.now() } : {})
     };
     profiles.push(profile);
     return profile;
@@ -201,13 +201,14 @@ function createAccounts(directory) {
         chain.add(profile.id);
       }
       current.referredBy = inviter.id;
+      current.referredAt = Date.now();
       return current;
     });
   }
 
   function referrals(id) {
     return read().filter(profile => profile.referredBy === id)
-      .map(({ id, name, createdAt }) => ({ id, name, createdAt }));
+      .map(({ id, name, createdAt, referredAt }) => ({ id, name, createdAt, referredAt }));
   }
 
   function invite(value) {
