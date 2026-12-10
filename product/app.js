@@ -1132,6 +1132,10 @@ async function battleRoom(id) {
   const battle = await request('/_local/battle/' + id);
   const { config, art: packArt, seatGroups, avatars, canStart, preview } = battle;
   let result = battle.result;
+  let releaseAt = battle.releaseAt;
+  let serverOffset = (battle.serverNow ?? Date.now()) - Date.now();
+  const serverTime = () => Date.now() + serverOffset;
+  const liveResult = Boolean(result && releaseAt > serverTime());
   let funding = battle.funding;
   let borrowing = battle.borrowing;
   let commissionPaid = battle.commissionPaid;
@@ -1145,8 +1149,9 @@ async function battleRoom(id) {
   const lobbyHref = freeBattle ? '/en/case-battles?category=free' : '/en/case-battles';
   let joinedPlayers = new Map((battle.joinedSeats ?? []).map(({ seat, name }) => [seat, name]));
   const occupied = seat => joinedPlayers.has(seat) || Boolean(result) || (seat === 0 && hasHostSeat) || calledBots.has(seat);
-  const nameOf = seat => seat === 0 && sponsorship && !result ? 'Funded seat' : seat === 0 && !canStart && hasHostSeat ? freeBattle?.hostName ?? 'Host'
-    : result?.players[seat] ?? joinedPlayers.get(seat) ?? (seat === 0 && hasHostSeat ? 'You' : occupied(seat) ? 'Bot ' + seat : 'Open seat');
+  const nameOf = seat => seat === 0 && sponsorship && !result ? 'Funded seat'
+    : seat === 0 && hasHostSeat ? battle.creatorName ?? freeBattle?.hostName ?? 'Player'
+    : result?.players[seat] ?? joinedPlayers.get(seat) ?? (occupied(seat) ? 'Bot ' + seat : 'Open seat');
   const teamName = team => seatGroups[team] === 1 ? nameOf(teams.indexOf(team)) : 'Team ' + (team + 1);
   const seatStyle = seat => `--seat-color:${accents[teams[seat]]}`;
   const weightedDraw = config.mode === 'Jackpot';
@@ -1524,7 +1529,8 @@ async function battleRoom(id) {
     } finally { resize.disconnect(); }
   }
 
-  if (result) {
+  if (Number.isSafeInteger(battle.balanceCents) && (!result || liveResult)) publishBalance(battle.balanceCents);
+  if (result && !liveResult) {
     result.rounds.forEach(recordRound);
     showResult();
   } else showWaiting();
@@ -1571,12 +1577,14 @@ async function battleRoom(id) {
     setTimeout(refreshSeats, 3000);
   }
 
+  let recreateRequestId;
   recreate.onclick = async () => {
     recreate.disabled = true;
     button.disabled = true;
     message.textContent = '';
     try {
-      const next = await request('/_local/battle/' + id + '/recreate', { method: 'POST' });
+      recreateRequestId ||= crypto.randomUUID();
+      const next = await request('/_local/battle/' + id + '/recreate', { method: 'POST', headers: { 'X-Local-Battle-Request': recreateRequestId } });
       location.assign('/en/case-battles/' + next.id);
     } catch (error) {
       showError(message, error);
@@ -1607,7 +1615,9 @@ async function battleRoom(id) {
         funding = updated.funding;
         borrowing = updated.borrowing;
         commissionPaid = updated.commissionPaid;
-        if (Number.isSafeInteger(updated.balanceCents)) publishBalance(updated.balanceCents);
+        releaseAt = updated.releaseAt;
+        serverOffset = (updated.serverNow ?? Date.now()) - Date.now();
+        if (!releaseAt && Number.isSafeInteger(updated.balanceCents)) publishBalance(updated.balanceCents);
         return await playBattle(event, [seat]);
       }
       showWaiting([seat]);
@@ -1633,7 +1643,9 @@ async function battleRoom(id) {
         funding = updated.funding;
         borrowing = updated.borrowing;
         commissionPaid = updated.commissionPaid;
-        if (Number.isSafeInteger(updated.balanceCents)) publishBalance(updated.balanceCents);
+        releaseAt = updated.releaseAt;
+        serverOffset = (updated.serverNow ?? Date.now()) - Date.now();
+        if (!releaseAt && Number.isSafeInteger(updated.balanceCents)) publishBalance(updated.balanceCents);
       }
       if (starting && !reducedMotion.matches && !document.hidden) {
         showWaiting(joinedSeats, 'launching');
@@ -1691,6 +1703,15 @@ async function battleRoom(id) {
       if (weightedDraw) await drawJackpot();
       showResult(true);
       sound.play('celebration');
+      if (battle.viewerSeat !== null && !preview) {
+        // The authoritative ledger releases funds at the server's completion time.
+        // Do not publish a start-response balance as a winnings update.
+        if (releaseAt > serverTime()) await new Promise(resolve => setTimeout(resolve, releaseAt - serverTime() + 1100));
+        try {
+          const completed = await request('/_local/battle/' + id);
+          if (Number.isSafeInteger(completed.balanceCents)) publishBalance(completed.balanceCents);
+        } catch {}
+      }
     } catch (error) {
       launch.hidden = true;
       if (result) {
@@ -1704,7 +1725,8 @@ async function battleRoom(id) {
 
   button.toggleAttribute('data-td-spectator', !canStart);
   button.onclick = playBattle;
-  if (canStart && !sponsorship && !freeBattle && !result && calledBots.size + 1 === seatCount) void playBattle();
+  if (liveResult) void playBattle();
+  else if (canStart && !sponsorship && !freeBattle && !result && calledBots.size + 1 === seatCount) void playBattle();
 }
 
 async function start() {

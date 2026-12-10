@@ -29,7 +29,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const index = rooms.findIndex(item => item.id === room.id);
     const next = index < 0 ? [room, ...rooms] : rooms.with(index, room);
     let ordinary = 0;
-    const retained = next.filter(item => item.sponsorship || (!item.result && !item.cancelled && (item.freeBattle || item.seats?.length)) || ++ordinary <= 50);
+    const retained = next.filter(item => item.sponsorship || (!item.result && !item.cancelled && (item.freeBattle || item.cashEntryReserved || item.seats?.length)) || ++ordinary <= 50);
     fs.writeFileSync(file + '.tmp', JSON.stringify(retained));
     fs.renameSync(file + '.tmp',file);
     rooms = retained;
@@ -52,7 +52,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
   function matchesQuote(current, saved) {
     return current.stake === saved.stake && current.lineup.every((item, index) => item.cents === saved.lineup[index]?.cents);
   }
-  function accept(suggestion, callerId, ownerId, id, cashPlay = false) {
+  function accept(suggestion, callerId, ownerId, id, cashPlay = false, saveCashRoom = save) {
     const existing = find(id);
     if (existing) return existing;
     const current = quote(suggestion.settings);
@@ -60,7 +60,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const { caller, commission, stake, lineup } = suggestion;
     const room = prepareRoom(current.settings, lineup.map(item => item.name), ownerId, { callerId, caller, commission, stake, lineup }, id,
       suggestion.borrow ?? 0);
-    return save(cashPlay ? { ...room, cashPlay: true } : room);
+    return cashPlay ? saveCashRoom({ ...room, cashPlay: true, packPrices: Object.fromEntries(lineup.map(pack => [pack.id, pack.cents])) }) : save(room);
   }
   function draft(body, requestedMode) {
     const params = new URLSearchParams(body);
@@ -101,7 +101,8 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const roll = () => {
       const rng = fairness.open(room.fairnessTicket ?? fairness.commitment('battle'), clientSeed || room.id, Boolean(room.fairnessTicket));
       const occupants = [];
-      if (freeBattleHasHostSeat(room)) occupants[0] = { name: room.freeBattle.hostName };
+      if (freeBattleHasHostSeat(room)) occupants[0] = { name: room.ownerName ?? room.freeBattle.hostName };
+      else if (!room.freeBattle && room.ownerName) occupants[0] = { name: room.ownerName };
       for (const player of seats) occupants[player.seat] = player;
       const result = makeBattle(room.config, packs, occupants, rng.integer, divisorForSeat || (() => 1));
       result.fairness = rng.proof();
@@ -110,7 +111,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
     const settled = settle ? settle(entryCost(room), roll) : roll();
     if (settled.error) return settled;
     return save({ ...room, bots, playerId, settledAt: settled.settledAt ?? Date.now(), packPrices: settled.packPrices, result: settled.result, funding: settled.funding,
-      commissionPaid: settled.commissionPaid, borrowing: settled.borrowing });
+      commissionPaid: settled.commissionPaid, borrowing: settled.borrowing, releaseAt: settled.releaseAt });
   }
   function callBot(room, seat, settle, clientSeed, divisorForSeat) {
     const bots = room.bots ?? [];
@@ -130,7 +131,7 @@ module.exports = function localBattles(catalog, previousPrices, file = path.join
         .map(({ name, image, cents, weight }) => ({ name, image, cents, weight, chance: weight / pack.weight }));
       return [id, { name:pack.name, cover:pack.cover, cents:packPrice(room, id), reel }];
     }));
-    const { ownerId, playerId, seats, fairnessTicket, agreement, commissionPaid, freeBattleSignature, ...details } = room;
+    const { ownerId, playerId, seats, fairnessTicket, agreement, commissionPaid, freeBattleSignature, cashCreateSignature, cashEntryReserved, ownerName, ...details } = room;
     return { ...details, art, seatGroups: formats[room.config.format],
       ...(agreement && { agreement: { caller: agreement.caller, commission: agreement.commission, stake: agreement.stake } }),
       fairness: room.result?.fairness ?? fairness.publicProof(fairnessTicket, false) };

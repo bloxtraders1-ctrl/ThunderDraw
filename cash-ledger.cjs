@@ -164,6 +164,16 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       CHECK(available_delta + reserved_delta + external_delta = 0),
       UNIQUE(order_id, event)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_battle_entries (
+      battle_id TEXT NOT NULL, account TEXT NOT NULL, cents INTEGER NOT NULL CHECK(cents > 0),
+      created_at INTEGER NOT NULL, PRIMARY KEY(battle_id, account)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_battle_payouts (
+      battle_id TEXT NOT NULL, account TEXT NOT NULL, treasury TEXT NOT NULL,
+      cents INTEGER NOT NULL CHECK(cents > 0), release_at INTEGER NOT NULL,
+      PRIMARY KEY(battle_id, account)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cash_battle_payout_due ON cash_battle_payouts(release_at);
     CREATE TABLE IF NOT EXISTS cash_reward_state (
       account TEXT PRIMARY KEY, state TEXT NOT NULL
     ) STRICT;
@@ -839,7 +849,77 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     }
   }
 
-  function playGame({ account, treasury, id, game, signature, maxStake, dailyStake }, quote, apply) {
+  const getBattleEntry = db.prepare('SELECT * FROM cash_battle_entries WHERE battle_id=? AND account=?');
+  const listBattleEntries = db.prepare('SELECT * FROM cash_battle_entries');
+  const listAccountEntries = db.prepare('SELECT cents FROM cash_battle_entries WHERE account=?');
+  const insertBattleEntry = db.prepare('INSERT INTO cash_battle_entries VALUES (?, ?, ?, ?)');
+  const deleteBattleEntry = db.prepare('DELETE FROM cash_battle_entries WHERE battle_id=? AND account=?');
+  const insertBattlePayout = db.prepare('INSERT INTO cash_battle_payouts VALUES (?, ?, ?, ?, ?)');
+  const dueBattlePayouts = db.prepare('SELECT * FROM cash_battle_payouts WHERE release_at <= ? ORDER BY release_at');
+  const getBattlePayout = db.prepare('SELECT * FROM cash_battle_payouts WHERE battle_id=? AND account=?');
+  const pendingBattleLiability = db.prepare('SELECT COALESCE(SUM(cents),0) AS held FROM cash_battle_payouts WHERE treasury=?');
+  const deleteBattlePayout = db.prepare('DELETE FROM cash_battle_payouts WHERE battle_id=? AND account=?');
+
+  function reserveBattleEntry({ id, account, stake, maxStake, dailyStake }) {
+    ensure(orderPattern.test(id) && account !== gameReserveAccount && Number.isSafeInteger(stake) && stake > 0, 'Invalid battle entry.');
+    return atomic(() => {
+      ensure(!getGameAction.get(account, id) && !getPlay.get(account, id), 'This battle was already settled.');
+      const prior = getBattleEntry.get(id, account);
+      if (prior) { ensure(prior.cents === stake, 'The reserved entry price changed.'); return { replayed: true }; }
+      const date = now();
+      checkStakeLimits(account, stake, maxStake, dailyStake, date);
+      if (dailyStake != null) {
+        const start = Math.floor(date / 86400000) * 86400000;
+        const total = [...dailyPlays.all(account, start, account, start), ...listAccountEntries.all(account).map(row => ({stake: row.cents}))]
+          .reduce((sum, row) => sum + BigInt(row.stake), BigInt(stake));
+        ensure(total <= BigInt(dailyStake), 'This entry would exceed your daily stake limit.');
+      }
+      const funds = balance(account);
+      ensure(funds.available >= stake, 'Your cash wallet cannot cover the battle entry.');
+      // Keep entry escrow separate from pending withdrawal reserves.
+      writeBalance.run(account, funds.available - stake, funds.reserved);
+      insertBattleEntry.run(id, account, stake, date);
+      return { replayed: false };
+    });
+  }
+
+  function refundBattleEntry(id, account) {
+    return atomic(() => {
+      const prior = getBattleEntry.get(id, account);
+      if (!prior) return false;
+      const funds = balance(account);
+      ensure(Number.isSafeInteger(funds.available + prior.cents), 'The reserved entry requires review.');
+      writeBalance.run(account, funds.available + prior.cents, funds.reserved);
+      deleteBattleEntry.run(id, account);
+      return true;
+    });
+  }
+
+  function battleEntry(id, account, stake, required, funds) {
+    const prior = getBattleEntry.get(id, account);
+    ensure(!required || prior, 'This battle entry has not been reserved.');
+    ensure(!prior || prior.cents === stake, 'The reserved entry requires review.');
+    return prior ? stake : 0;
+  }
+
+  function releaseBattlePayouts() {
+    for (const due of dueBattlePayouts.all(now())) {
+      atomic(() => {
+        const row = getBattlePayout.get(due.battle_id, due.account);
+        if (!row || row.release_at > now()) return;
+        const funds = balance(row.account);
+        // An administrative balance adjustment may temporarily make the credit too large.
+        // Keep it pending rather than losing or duplicating the payout.
+        if (!Number.isSafeInteger(funds.available + row.cents)) return;
+        // The payout was already removed from the treasury's available funds
+        // in the same transaction that inserted this escrow row.
+        writeBalance.run(row.account, funds.available + row.cents, funds.reserved);
+        deleteBattlePayout.run(row.battle_id, row.account);
+      });
+    }
+  }
+
+  function playGame({ account, treasury, id, game, signature, maxStake, dailyStake, requireBattleEntry = false, battleReleaseDelayMs = 0 }, quote, apply) {
     ensure(account !== treasury, 'The game reserve account cannot place cash stakes.');
     ensure(typeof id === 'string' && orderPattern.test(id), 'A valid cash play ID is required.');
     ensure(['keno', 'mines', 'towers', 'blackjack', 'coinflip', 'upgrader', 'battle'].includes(game), 'Cash play is unavailable for this game.');
@@ -861,8 +941,9 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       const date = now();
       ensure(Number.isSafeInteger(stake) && stake >= 0 && Number.isSafeInteger(maximum) && maximum >= 0, 'Invalid stake or payout.');
       checkStakeLimits(account, stake, maxStake, dailyStake, date);
-      ensure(funds.available >= stake, 'Insufficient available cash.');
-      const playerAfterStake = funds.available - stake;
+      const entry = game === 'battle' ? battleEntry(id, account, stake, requireBattleEntry, funds) : 0;
+      ensure(funds.available >= stake - entry, 'Insufficient available cash.');
+      const playerAfterStake = funds.available - stake + entry;
       const reserveWithHold = reserve.available + held + stake;
       if (!Number.isSafeInteger(reserveWithHold) || reserveWithHold < maximum) {
         throw new CashLedgerError(game === 'battle'
@@ -876,24 +957,29 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       ensure(remember || liability === 0, 'An active game must retain its payout reserve.');
       const fee = commission?.cents ?? 0;
       ensure(Number.isSafeInteger(fee) && fee >= 0 && payout + fee + liability <= maximum, 'Invalid battle commission.');
+      const delayed = game === 'battle' && battleReleaseDelayMs > 0;
+      const releaseAt = delayed ? now() + battleReleaseDelayMs : undefined;
       if (fee) {
         ensure(commission.account !== account && commission.account !== reserveId, 'Invalid battle caller.');
         const caller = balance(commission.account);
         ensure(Number.isSafeInteger(caller.available + fee), 'The commission would exceed the caller’s wallet limit.');
-        writeBalance.run(commission.account, caller.available + fee, caller.reserved);
+        if (delayed) insertBattlePayout.run(id, commission.account, reserveId, fee, releaseAt);
+        else writeBalance.run(commission.account, caller.available + fee, caller.reserved);
       }
-      const playerAfter = playerAfterStake + payout;
+      const playerAfter = playerAfterStake + (delayed ? 0 : payout);
+      if (delayed && payout) insertBattlePayout.run(id, account, reserveId, payout, releaseAt);
       writeBalance.run(account, playerAfter, funds.reserved);
+      if (entry) deleteBattleEntry.run(id, account);
       writeBalance.run(reserveId, reserveWithHold - payout - fee - liability, reserve.reserved);
       if (remember) writeGameState.run(account, game, reserveId, liability, JSON.stringify(state));
       advanceBonus(account, qualifying);
-      const receipt = { ...result, qualifyingWagerCents: qualifying };
+      const receipt = { ...result, ...(delayed && { releaseAt }), qualifyingWagerCents: qualifying };
       writeGameAction.run(account, id, game, reserveId, stake, payout, signature, JSON.stringify(receipt), date);
-      return { ...result, balanceCents: playerAfter };
+      return { ...result, ...(delayed && { releaseAt }), balanceCents: playerAfter };
     });
   }
 
-  function playMultiplayerBattle({ id, treasury, players, stake, maximum, signature, free = false }, draw) {
+  function playMultiplayerBattle({ id, treasury, players, stake, maximum, signature, free = false, battleReleaseDelayMs = 0 }, draw) {
     ensure(orderPattern.test(id) && Number.isSafeInteger(stake) && (free ? stake === 0 : stake > 0) &&
       Number.isSafeInteger(maximum) && maximum >= 0, 'Invalid battle stake or payout.');
     ensure(players.length >= 2 && new Set(players.map(player => player.account)).size === players.length &&
@@ -909,9 +995,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
         ensure(!getGameAction.get(player.account, id) && !getPlay.get(player.account, id), 'This battle was already settled.');
         checkStakeLimits(player.account, stake, player.maxStake, player.dailyStake, date);
         const funds = balance(player.account);
-        ensure(funds.available >= stake, 'A player no longer has enough cash for the entry.');
-        ensure(Number.isSafeInteger(funds.available - stake + maximum), 'The maximum payout would exceed a wallet limit.');
-        return funds;
+        const entry = free ? 0 : battleEntry(id, player.account, stake, player.requireBattleEntry, funds);
+        ensure(funds.available >= stake - entry, 'A player no longer has enough cash for the entry.');
+        ensure(Number.isSafeInteger(funds.available - stake + entry + maximum), 'The maximum payout would exceed a wallet limit.');
+        return { ...funds, entry };
       });
       const reserve = balance(treasury);
       const reserveAfterEntries = reserve.available + stake * players.length;
@@ -922,18 +1009,26 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       const total = payouts.reduce((sum, cents) => sum + cents, 0);
       ensure(payouts.length === players.length && payouts.every(cents => Number.isSafeInteger(cents) && cents >= 0) &&
         total <= maximum, 'Invalid battle payout.');
+      const delayed = battleReleaseDelayMs > 0;
+      const releaseAt = delayed ? now() + battleReleaseDelayMs : undefined;
+      const receipt = { ...result, ...(delayed && { releaseAt }) };
       for (const [index, player] of players.entries()) {
         const funds = playerFunds[index];
-        writeBalance.run(player.account, funds.available - stake + payouts[index], funds.reserved);
-        advanceBonus(player.account, wagerCredit('battles', stake));
-        writeGameAction.run(player.account, id, 'battle', treasury, stake, payouts[index], signature, JSON.stringify(result), date);
+        if (delayed && payouts[index]) insertBattlePayout.run(id, player.account, treasury, payouts[index], releaseAt);
+        writeBalance.run(player.account, funds.available - stake + funds.entry + (delayed ? 0 : payouts[index]), funds.reserved);
+        if (funds.entry) deleteBattleEntry.run(id, player.account);
+        const qualifying = wagerCredit('battles', stake);
+        advanceBonus(player.account, qualifying);
+        writeGameAction.run(player.account, id, 'battle', treasury, stake, payouts[index], signature, JSON.stringify({ ...receipt, qualifyingWagerCents: qualifying }), date);
       }
       writeBalance.run(treasury, reserveAfterEntries - total, reserve.reserved);
-      return result;
+      return receipt;
     });
   }
 
-  return { playMultiplayerBattle, hasBattleSettlement: (account, id) => getGameAction.get(account, id)?.game === 'battle',
+  return { reserveBattleEntry, refundBattleEntry, listBattleEntries: () => listBattleEntries.all(), releaseBattlePayouts,
+    battleSettlement: (account, id) => { const row = getGameAction.get(account, id); return row?.game === 'battle' ? JSON.parse(row.result) : null; },
+    playMultiplayerBattle, hasBattleSettlement: (account, id) => getGameAction.get(account, id)?.game === 'battle',
     issue, confirm, cancel, balance, order: id => selectOrder.get(id),
     submitManual, decideManual, manualHistory: account => listManual.all(account), playGame,
     gameState: (account, game) => JSON.parse(getGameState.get(account, game)?.state ?? '{}'),
@@ -954,7 +1049,7 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     updateRewards, rewardState: account => JSON.parse(getRewardState.get(account)?.state ?? '{}'),
     paymentTotals: account => paymentTotals.get(account, account),
     recentPackDrops: since => recentPackDrops.all(since),
-    reserveOverview: () => ({ ...balance(gameReserveAccount), held: reserveLiability.get(gameReserveAccount).held }),
+    reserveOverview: () => ({ ...balance(gameReserveAccount), held: reserveLiability.get(gameReserveAccount).held + pendingBattleLiability.get(gameReserveAccount).held }),
     gameHistory: (account, game) => listPlays.all(account, game).map(row => ({
       ...JSON.parse(row.result), date: row.created_at,
     })), close: () => db.close() };

@@ -543,13 +543,20 @@ function settleBattleWallet(walletPath, room, stake, roll, account) {
   });
 }
 
+function battleReleaseDelay(room) {
+  const spin = { Normal: 6000, Fast: 4000, Turbo: 2000 }[room.config.speed];
+  return 1400 + room.config.ids.length * (spin + (room.config.speed === 'Normal' ? 1450 : 850)) +
+    (room.config.mode === 'Jackpot' ? spin + 1250 : 0) + 1200;
+}
+
 function settleCashBattle(wallet, room, stake, roll, account) {
+  const battleReleaseDelayMs = battleReleaseDelay(room);
   if (room.freeBattle) {
     const guests = room.seats ?? [];
     const seats = localBattles.freeBattleHasHostSeat(room) ? [{ account: account.id, seat: 0 }, ...guests] : guests;
     try {
       return cashLedger.playMultiplayerBattle({ id: room.id, treasury: cashLedgerModule.gameReserveAccount,
-        players: seats, stake: 0, maximum: localBattles.maximumPool(room), free: true,
+        players: seats, stake: 0, maximum: localBattles.maximumPool(room), free: true, battleReleaseDelayMs,
         signature: JSON.stringify(seats.map(({ account, seat }) => [account, seat])) }, () => {
         if (seats.some(player => !profiles.get(player.account) || accountHold(readLocalWallet(accountWalletPath(player.account))))) {
           throw new cashLedgerModule.CashLedgerError('A player is currently unable to enter this battle.');
@@ -582,10 +589,11 @@ function settleCashBattle(wallet, room, stake, roll, account) {
     try {
       const players = seats.map(player => {
         const limits = accountPolicy(readLocalWallet(accountWalletPath(player.account))).limits || {};
-        return { ...player, maxStake: limits.maxStake, dailyStake: limits.dailyStake };
+        return { ...player, maxStake: limits.maxStake, dailyStake: limits.dailyStake,
+          requireBattleEntry: player.seat === 0 ? Boolean(room.cashEntryReserved) : Boolean(player.entryReserved) };
       });
       return cashLedger.playMultiplayerBattle({ id: room.id, treasury: cashLedgerModule.gameReserveAccount,
-        players, stake: terms.stake, maximum: maxCashPool, signature }, () => {
+        players, stake: terms.stake, maximum: maxCashPool, signature, battleReleaseDelayMs }, () => {
         if (seats.some(player => !profiles.get(player.account) || accountHold(readLocalWallet(accountWalletPath(player.account))))) {
           throw new cashLedgerModule.CashLedgerError('A player is currently unable to enter this battle.');
         }
@@ -603,7 +611,8 @@ function settleCashBattle(wallet, room, stake, roll, account) {
   if (agreement && !localBattles.matchesQuote(localBattles.quote(room.config), agreement)) {
     return { status: 409, error: 'Pack prices changed. Ask for a new suggestion.' };
   }
-  const options = cashAction(account, wallet, 'battle', room.id, { id: room.id, borrow });
+  const options = { ...cashAction(account, wallet, 'battle', room.id, { id: room.id, borrow }),
+    requireBattleEntry: Boolean(room.cashEntryReserved), battleReleaseDelayMs };
   try {
     return cashLedger.playGame(options, () => ({ stake: terms.stake, maximum: terms.payout }), () => {
       const settlement = roll();
@@ -925,6 +934,87 @@ const lobbyBattles = () => localBattles.list().filter(room =>
 
 const utcBattleDay = now => Math.floor(now / 86_400_000);
 const battleOpenError = (message, status = 409) => ({ error: message, status });
+const battleOwnerName = room => {
+  const profile = room.ownerId && profiles.get(room.ownerId);
+  return profile ? (profile.privateProfile ? 'Private player' : profile.name) : room.freeBattle?.hostName ?? (room.ownerId ? 'Player' : 'You');
+};
+function reserveRoomEntry(room, account) {
+  const wallet = readLocalWallet(accountWalletPath(account.id));
+  const hold = accountHold(wallet);
+  if (hold) throw new cashLedgerModule.CashLedgerError(hold.error);
+  const { maxStake, dailyStake } = accountPolicy(wallet).limits || {};
+  return cashLedger.reserveBattleEntry({ id: room.id, account: account.id,
+    stake: cashTerms(localBattles.entryCost(room), 0, room.borrow ?? 0).stake, maxStake, dailyStake });
+}
+function saveReservedCashRoom(room, account) {
+  try {
+    const reservation = reserveRoomEntry(room, account);
+    try { return localBattles.save({ ...room, cashEntryReserved: true }); }
+    catch (error) { if (!reservation.replayed) cashLedger.refundBattleEntry(room.id, account.id); throw error; }
+  } catch (error) {
+    if (error instanceof cashLedgerModule.CashLedgerError) return battleOpenError(error.message);
+    throw error;
+  }
+}
+function createReservedCashRoom(setup, account, audience, requestId) {
+  const id = requestId ? battleId(account.id + ':paid:' + requestId) : undefined;
+  const signature = JSON.stringify([setup.settings, audience, setup.borrow]);
+  const existing = id && localBattles.find(id);
+  if (existing) return existing.cashCreateSignature === signature ? existing : battleOpenError('This create request was already used.');
+  return saveReservedCashRoom({ ...localBattles.fromSetup(setup, account.id, audience, id), cashPlay: true,
+    cashCreateSignature: signature, packPrices: Object.fromEntries(setup.lineup.map(pack => [pack.id, pack.cents])) }, account);
+}
+function refundRoomEntries(room, accountId) {
+  if (!room.cashPlay || !cashLedger) return;
+  for (const entry of cashLedger.listBattleEntries()) {
+    if (entry.battle_id === room.id && (!accountId || entry.account === accountId)) cashLedger.refundBattleEntry(room.id, entry.account);
+  }
+}
+function cancelOrdinaryBattle(room) {
+  const next = room.cancelled ? room : localBattles.save({ ...room, cancelled: true });
+  refundRoomEntries(next);
+  return next;
+}
+function startFullFreeBattle(room) {
+  if (!room.freeBattle || !waitingBattle(room) || !cashGameEnabled('battle') || underMaintenance('battle')) return room;
+  const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
+  if ((room.seats?.length ?? 0) + Number(localBattles.freeBattleHasHostSeat(room)) !== count) return room;
+  const owner = profiles.get(room.ownerId);
+  if (!owner) return battleOpenError('The battle creator is no longer available.');
+  return localBattles.start({ ...room, ownerName: battleOwnerName(room) }, (stake, roll) =>
+    settleCashBattle(readLocalWallet(accountWalletPath(owner.id)), room, stake, roll, owner), room.id);
+}
+function reconcileCashBattles() {
+  // Recover a committed ledger receipt if the process stopped before saving the room JSON.
+  for (const room of localBattles.list()) {
+    if (!room.cashPlay || room.result || room.cancelled) continue;
+    const participant = room.freeBattle && !localBattles.freeBattleHasHostSeat(room) ? room.seats?.[0]?.account : room.ownerId;
+    const receipt = participant && cashLedger.battleSettlement(participant, room.id);
+    if (receipt?.result) localBattles.save({ ...room, result: receipt.result, packPrices: receipt.packPrices,
+      bots: room.freeBattle ? [] : Array.from({length: formats[room.config.format].reduce((a,b)=>a+b,0)-1}, (_,i)=>i+1)
+        .filter(seat => !room.seats?.some(player => player.seat === seat)),
+      settledAt: receipt.releaseAt ? Math.min(Date.now(), receipt.releaseAt - battleReleaseDelay(room)) : Date.now(),
+      releaseAt: receipt.releaseAt, borrowing: receipt.borrowing, commissionPaid: receipt.commissionPaid });
+  }
+  // A room/seat write may have failed after the ledger reserved its entry.
+  for (const entry of cashLedger.listBattleEntries()) {
+    const room = localBattles.find(entry.battle_id);
+    if (!room || room.cancelled || room.result || (room.ownerId !== entry.account && !room.seats?.some(seat => seat.account === entry.account)))
+      cashLedger.refundBattleEntry(entry.battle_id, entry.account);
+  }
+}
+function tickCashBattles() {
+  if (!cashLedger) return;
+  cashLedger.releaseBattlePayouts();
+  reconcileCashBattles();
+  if (!cashGameEnabled('battle') || underMaintenance('battle')) return;
+  for (const room of localBattles.list()) {
+    if (!room.freeBattle || !waitingBattle(room) || battleHasOpenSeat(room)) continue;
+    try { startFullFreeBattle(room); }
+    catch (error) { console.error('Free battle could not start:', error.message); }
+  }
+}
+
 
 function sponsorPolicy(account, wallet) {
   const streamer = !isAdmin(account, profiles.list) && accountRole(wallet) === 'streamer';
@@ -1064,6 +1154,9 @@ function viewerHasBattleSeat(room, account) {
 
 function roomView(room, account) {
   const view = localBattles.view(room);
+  view.creatorName = battleOwnerName(room);
+  view.serverNow = Date.now();
+  if (view.freeBattle && localBattles.freeBattleHasHostSeat(room)) view.freeBattle = { ...view.freeBattle, hostName: view.creatorName };
   const ownsRoom = Boolean(room.ownerId && room.ownerId === account?.id);
   const ownSeat = room.seats?.find(player => player.account === account?.id);
   const isPlayer = room.sponsorship ? Boolean(account && room.playerId === account.id) : (ownsRoom && (!room.freeBattle || localBattles.freeBattleHasHostSeat(room))) || Boolean(ownSeat);
@@ -1085,9 +1178,9 @@ function roomView(room, account) {
     view.funding = room.funding;
     view.commissionPaid = room.commissionPaid;
   }
-  if (hostedDemoOnly && room.cashPlay && isPlayer && room.result) {
+  if (hostedDemoOnly && room.cashPlay && isPlayer) {
     Object.assign(view, cashWalletFields(account.id), { commissionPaid: room.commissionPaid });
-    if (ownSeat && room.borrow) view.borrowing = cashTerms(localBattles.entryCost(room), room.result.payouts[ownSeat.seat], room.borrow);
+    if (room.result && ownSeat && room.borrow) view.borrowing = cashTerms(localBattles.entryCost(room), room.result.payouts[ownSeat.seat], room.borrow);
   }
   view.avatars = Array.from({ length: view.seatGroups.reduce((sum, size) => sum + size, 0) }, (_, seat) => battleAvatar(seat));
   for (const pack of Object.values(view.art)) {
@@ -1096,7 +1189,9 @@ function roomView(room, account) {
   }
   if (view.result) {
     const chances = view.config.mode === 'Jackpot' ? jackpotRoundChances(view.config, view.result) : null;
-    view.result = { ...view.result, rounds: view.result.rounds.map((round, index) => ({
+    const players = [...view.result.players];
+    if (!room.sponsorship && (!room.freeBattle || localBattles.freeBattleHasHostSeat(room))) players[0] = view.creatorName;
+    view.result = { ...view.result, players, rounds: view.result.rounds.map((round, index) => ({
       ...round, draws: round.draws.map(newVoucherImage), ...(chances ? { chances: chances[index] } : {})
     })) };
   }
@@ -1754,7 +1849,7 @@ const server = http.createServer(async (req,res) => {
           } else {
             if (room.ownerId && !room.cashPlay &&
                 readLocalWallet(accountWalletPath(room.ownerId)).battleSettlements?.[room.id]) continue;
-            localBattles.save({ ...room, cancelled: true });
+            cancelOrdinaryBattle(room);
           }
           cancelled++;
         }
@@ -2092,7 +2187,7 @@ const server = http.createServer(async (req,res) => {
           return reply(409, { message: 'Review the entry price and commission before continuing.' });
         }
         const roomId = battleId(id + ':' + account.id);
-        const result = liveChat.accept(id, account, (offer, callerId) => localBattles.accept(offer, callerId, account.id, roomId, hostedDemoOnly));
+        const result = liveChat.accept(id, account, (offer, callerId) => localBattles.accept(offer, callerId, account.id, roomId, hostedDemoOnly, room => saveReservedCashRoom(room, account)));
         if (result.id && !localBattles.find(result.id)) return reply(410, { message: 'Your copy of this battle has expired.' });
         return reply(result.status || 200, result);
       }
@@ -3158,7 +3253,10 @@ const server = http.createServer(async (req,res) => {
     if (localApi) {
       const room = localBattles.find(localApi[1]);
       if (!canViewBattle(room, account)) return send(404,'application/json',JSON.stringify({message:'Local battle not found.'}));
-      if (req.method === 'GET' && localApi[2] === undefined) return json(roomView(room, account));
+      if (req.method === 'GET' && localApi[2] === undefined) {
+        if (room.cashPlay && cashLedger) cashLedger.releaseBattlePayouts();
+        return json(roomView(room, account));
+      }
       if (req.method === 'POST' && req.headers.origin === local) {
         if (underMaintenance('battle') && !['cancel', 'leave'].includes(localApi[2])) {
           return send(503, 'application/json', JSON.stringify({ message: maintenanceMessage('battle') }));
@@ -3190,18 +3288,23 @@ const server = http.createServer(async (req,res) => {
           const reject = (status, message) => send(status, 'application/json', JSON.stringify({ message }));
           if (!account) return reject(401, 'Sign in to use this battle.');
           if (action === 'cancel' && room.ownerId !== account.id) return reject(403, 'Only the creator can cancel this battle.');
-          if (action === 'cancel' && room.cancelled) return json(roomView(room, account));
+          if (action === 'cancel' && room.cancelled) return json(roomView(cancelOrdinaryBattle(room), account));
           if (!waitingBattle(room)) {
             return reject(409, 'This battle is already closed.');
           }
-          if (action === 'cancel') return json(roomView(localBattles.save({ ...room, cancelled: true }), account));
+          if (action === 'cancel') return json(roomView(cancelOrdinaryBattle(room), account));
           if (!joinableBattle(room) || room.ownerId === account.id) return reject(409, 'This battle is not open to player seats.');
           const seats = room.seats ?? [];
           const existing = seats.find(player => player.account === account.id);
           if (action === 'leave') {
-            return json(roomView(existing ? localBattles.save({ ...room, seats: seats.filter(player => player !== existing) }) : room, account));
+            const next = existing ? localBattles.save({ ...room, seats: seats.filter(player => player !== existing) }) : room;
+            refundRoomEntries(next, account.id);
+            return json(roomView(next, account));
           }
-          if (existing) return json(roomView(room, account));
+          if (existing) {
+            const next = room.freeBattle ? startFullFreeBattle(room) : room;
+            return next.error ? reject(next.status || 409, next.error) : json(roomView(next, account));
+          }
           const hold = accountHold(readLocalWallet(walletPath));
           if (hold) return reject(hold.status, hold.error);
           const minimum = room.freeBattle?.minDeposit ?? 0;
@@ -3214,13 +3317,23 @@ const server = http.createServer(async (req,res) => {
           const seat = Array.from({ length: count - first }, (_, index) => index + first)
             .find(index => !room.bots?.includes(index) && !seats.some(player => player.seat === index));
           if (seat === undefined) return reject(409, 'This battle has no open seats.');
-          const terms = cashTerms(localBattles.entryCost(room), 0, room.borrow ?? 0);
-          if (!room.freeBattle && cashLedger.balance(account.id).available < terms.stake) return reject(409, 'Your cash wallet cannot cover the battle entry.');
+          // Freeze the entry price of a legacy room on its first new paid join.
+          const priced = room.packPrices ? room : { ...room, packPrices: Object.fromEntries(localBattles.quote(room.config).lineup.map(pack => [pack.id, pack.cents])) };
+          let reservation;
+          if (!room.freeBattle) {
+            try { reservation = reserveRoomEntry(priced, account); }
+            catch (error) { if (error instanceof cashLedgerModule.CashLedgerError) return reject(409, error.message); throw error; }
+          }
           if (room.freeBattle && !cashLedger.recordFreeBattleEntry(account.id, room.id)) {
             return reject(403, 'This free battle is unavailable for your account.');
           }
           const name = account.privateProfile ? 'Private player' : account.name;
-          return json(roomView(localBattles.save({ ...room, seats: [...seats, { account: account.id, seat, name }] }), account));
+          let joined;
+          try { joined = localBattles.save({ ...(room.freeBattle ? room : priced), seats: [...seats, { account: account.id, seat, name, ...(reservation && { entryReserved: true }) }] }); }
+          catch (error) { if (reservation && !reservation.replayed) cashLedger.refundBattleEntry(room.id, account.id); throw error; }
+          const next = room.freeBattle ? startFullFreeBattle(joined) : joined;
+          // The seat is saved even if settlement is temporarily blocked; the timer retries full free rooms.
+          return json(roomView(next.error ? joined : next, account));
         }
         if (room.cancelled) return send(409, 'application/json', '{"message":"This battle was canceled."}');
         if (recreate && !publicBattle(room) && room.ownerId !== account?.id) {
@@ -3240,7 +3353,12 @@ const server = http.createServer(async (req,res) => {
         const cashAvailable = Boolean(account && cashGameEnabled('battle'));
         if (recreate) {
           const cashRoom = cashAvailable && Boolean(room.cashPlay);
-          return json({ id: localBattles.recreate(room, account?.id, hostedDemoOnly && !cashRoom, cashRoom).id });
+          const requestId = req.headers['x-local-battle-request'];
+          if (cashRoom && !openRequestId.test(requestId || '')) return send(400, 'application/json', JSON.stringify({ message: 'Refresh the room and try again.' }));
+          const next = cashRoom ? createReservedCashRoom(localBattles.quote(room.config, room.borrow ?? 0), account, room.audience ?? 'public', requestId)
+            : localBattles.recreate(room, account?.id, hostedDemoOnly && !cashRoom, cashRoom);
+          if (next.error) return send(next.status || 409, 'application/json', JSON.stringify({ message: next.error }));
+          return json({ id: next.id });
         }
         if (hostedDemoOnly && room.ownerId && !room.demoOnly && !room.result && (!room.cashPlay || !cashAvailable)) {
           return send(403, 'application/json', JSON.stringify({ message: room.cashPlay ? cashPlayMessage : 'Create a new room to play this battle with cash.' }));
@@ -3251,14 +3369,14 @@ const server = http.createServer(async (req,res) => {
         let next;
         const clientSeed = fairness.requestedSeed(req);
         if (localApi[2] === undefined) {
-          next = localBattles.start(room, settle, clientSeed);
+          next = localBattles.start({ ...room, ownerName: battleOwnerName(room) }, settle, clientSeed);
         } else {
           const seat = Number(localApi[3]);
           const count = formats[room.config.format].reduce((sum, size) => sum + size, 0);
           if (!Number.isInteger(seat) || seat < 1 || seat >= count) {
             return send(400,'application/json',JSON.stringify({message:'Choose an open bot seat.'}));
           }
-          next = localBattles.callBot(room, seat, settle, clientSeed);
+          next = localBattles.callBot({ ...room, ownerName: battleOwnerName(room) }, seat, settle, clientSeed);
         }
         if (next.error) return send(next.status || 409, 'application/json', JSON.stringify({ message: next.error }));
         return json(roomView(next, account));
@@ -3528,7 +3646,10 @@ const server = http.createServer(async (req,res) => {
             localBattles.save(room);
           }
         } else {
-          room = Number(percent) ? sponsoredRoom(creator, setup, audience, Number(percent), fields.get('requestId'))
+          const requestId = fields.get('requestId');
+          if (cashRoom && !Number(percent) && !openRequestId.test(requestId || '')) throw Error('Refresh Create Battle and try again.');
+          room = Number(percent) ? sponsoredRoom(creator, setup, audience, Number(percent), requestId)
+            : cashRoom ? createReservedCashRoom(setup, creator, audience, requestId)
             : localBattles.create(setup, creator?.id, audience, hostedDemoOnly && !cashRoom, cashRoom);
         }
         if (room.error) return send(room.status, 'application/json', JSON.stringify({ code: room.status, message: room.error }));
@@ -3568,8 +3689,8 @@ const server = http.createServer(async (req,res) => {
         const {id,config,result,createdAt,bots=[]}=room;
         const picked=config.ids.map(id=>displayById.get(String(id)));
         const n=formats[config.format].flat().reduce((a,b)=>a+b,0);
-        const players = result ? result.players.map((name, seat) => ({ name, seat }))
-          : room.sponsorship ? [] : [...(room.freeBattle && !localBattles.freeBattleHasHostSeat(room) ? [] : [{ name: room.freeBattle?.hostName ?? 'You', seat: 0 }]), ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
+        const players = result ? result.players.map((name, seat) => ({ name: seat === 0 && !room.sponsorship && (!room.freeBattle || localBattles.freeBattleHasHostSeat(room)) ? battleOwnerName(room) : name, seat }))
+          : room.sponsorship ? [] : [...(room.freeBattle && !localBattles.freeBattleHasHostSeat(room) ? [] : [{ name: battleOwnerName(room), seat: 0 }]), ...(room.seats ?? []).map(({ name, seat }) => ({ name, seat })),
             ...bots.map(seat => ({ name: 'Bot ' + seat, seat }))];
         const openedAmount = ((result?.pool ?? 0) / 100).toFixed(2);
         const fullEntry = localBattles.entryCost(room);
@@ -3799,4 +3920,10 @@ if (cashPlayRequested) {
   console[problem ? 'error' : 'log'](problem ? 'Cash play disabled: ' + problem : 'Cash play enabled.');
 }
 
+if (cashLedger) {
+  try { tickCashBattles(); } catch (error) { console.error('Battle recovery requires review:', error.message); }
+  setInterval(() => {
+    try { tickCashBattles(); } catch (error) { console.error('Battle recovery requires review:', error.message); }
+  }, 1000).unref();
+}
 server.listen(preferredPort, host);
