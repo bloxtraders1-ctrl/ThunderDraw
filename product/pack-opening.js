@@ -8,6 +8,7 @@
     [JSON.stringify([name, cents]), probability]));
   let receipt = '';
   let lastPayout = null;
+  let pendingBalanceCents = null;
   let borrow = 0;
   let requestBorrow = 0;
   const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -111,16 +112,25 @@
     receipt = '';
     lastPayout = result.practice || result.streamerBalance || result.promoPayout ? result : null;
     const cents = result.cashBalanceCents ?? result.balanceCents;
-    if (Number.isSafeInteger(cents)) {
-      for (const balance of document.querySelectorAll('[data-wallet-balance]')) {
-        balance.textContent = money.format(cents / 100).slice(1);
-      }
-      window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: cents }));
-    }
+    // The receipt is already settled on the server. Publish its wallet total when the reel reveals the drop.
+    pendingBalanceCents = Number.isSafeInteger(cents) ? cents : null;
     return (state.reward ? result.items : [result]).map(tdDrop => ({ tdDrop }));
   }
 
+  function syncBalance() {
+    if (pendingBalanceCents === null) return;
+    const cents = pendingBalanceCents;
+    pendingBalanceCents = null;
+    for (const balance of document.querySelectorAll('[data-wallet-balance]')) {
+      balance.textContent = money.format(cents / 100).slice(1);
+    }
+    window.dispatchEvent(new CustomEvent('td:wallet-balance', { detail: cents }));
+    // Reconcile any other wallet activity that occurred during the animation.
+    window.dispatchEvent(new CustomEvent('td:game-balance'));
+  }
+
   function presentPayout() {
+    syncBalance();
     if (!lastPayout) return;
     const { practice, streamerBalance, cashPayout, promoPayout } = lastPayout;
     lastPayout = null;
@@ -143,5 +153,5 @@
     });
   }
 
-  window.thunderDrawOpening = { ...state, notice, signIn, open, preview, presentPayout, displayDrops, borrowButton, borrowPanel, borrowPrice };
+  window.thunderDrawOpening = { ...state, notice, signIn, open, preview, presentPayout, syncBalance, displayDrops, borrowButton, borrowPanel, borrowPrice };
 })();

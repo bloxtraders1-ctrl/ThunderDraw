@@ -231,7 +231,7 @@ function bannerCard(code) {
   </section>`;
 }
 
-function streamerPage(account, wallet, affiliate, { local, params, now, packs, coinflipEnabled = true, balancePlayAvailable = true, error = '', boardURL = '' }) {
+function streamerPage(account, wallet, affiliate, { local, params, now, packs, coinflipEnabled = true, balancePlayAvailable = true, hostedCashBalance = null, error = '', boardURL = '' }) {
   const streamer = wallet.streamer || {};
   const terms = streamerTerms(wallet);
   const tools = params.get('tab') === 'tools';
@@ -253,7 +253,13 @@ function streamerPage(account, wallet, affiliate, { local, params, now, packs, c
     ${error || saved ? `<p class="td-creator-message" role="${error ? 'alert' : 'status'}">${escapeHTML(error || saved)}</p>` : ''}
     ${tools ? referralTools(account, wallet, affiliate, terms, local, now, blocked, boardURL) : `
       ${balancePlayAvailable ? balances(wallet, streamer, terms, packs, now, blocked, coinflipEnabled)
-        : '<section class="td-creator-panel"><h2>Balance play</h2><p>Cash play is currently unavailable.</p></section>'}
+        : `<div class="td-creator-grid td-creator-balance-grid"><section class="td-creator-panel td-creator-wallet" id="stream-balance">
+          <h2>Wallet balance</h2><strong class="td-creator-value">${hostedCashBalance === null ? 'Unavailable' : dollars(hostedCashBalance)}</strong>
+          <p class="td-creator-caption">Cash wallet</p><dl class="td-creator-metrics">${mark('Existing streamer balance', dollars(claimBalanceSummary(wallet).credit))}</dl>
+          <p>Streamer funding is not connected to hosted cash games. Existing streamer credit is preserved.</p></section>
+          <section class="td-creator-panel td-creator-daily" id="daily-bonus"><div class="td-creator-row"><h2>Daily balance</h2>
+          <span class="td-creator-badge">Unavailable</span></div><strong class="td-creator-value">${dollars(terms.dailyCents)}</strong>
+          <p>Daily claims are paused until the hosted streamer funding connection is available.</p></section></div>`}
       ${sessionCard(streamer, blocked)}
       <section class="td-creator-panel td-creator-stats"><h2>Lifetime stats</h2><dl class="td-creator-metrics">
         ${mark('Balance claimed', dollars(received))}${mark('Referred players', affiliate.referrals.length)}

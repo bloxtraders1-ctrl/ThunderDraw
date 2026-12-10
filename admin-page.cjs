@@ -150,7 +150,7 @@ function balanceEditor(account, mayAdjustCash) {
     ${hidden('operation', 'cash-adjust')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
     ${hidden('expected', String(account.wallet.balanceCents))}
     <label>Action<select name="mode"><option value="set">Set available balance</option><option value="adjust">Add or subtract funds</option></select></label>
-    <label>Amount (USD)<input type="number" name="amount" min="-1000000" max="1000000" step="0.01" required></label>
+    <label>Amount (USD)<input type="number" name="amount" step="0.01" required></label>
     <p>Additions come from the available game reserve. Deductions go back to it. Use a negative amount to subtract funds.</p>
     <label>Reason<input type="text" name="reason" minlength="3" maxlength="160" required></label>
     <button class="td-admin-primary">Save cash balance</button>
@@ -158,7 +158,7 @@ function balanceEditor(account, mayAdjustCash) {
   return `<form method="post" action="${adminRoute}/action">
     <h3>Adjust balance</h3>
     ${hidden('operation', 'adjust')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}
-    <label>Adjustment (USD)<input type="number" name="amount" min="-1000000" max="1000000" step="0.01" required></label>
+    <label>Adjustment (USD)<input type="number" name="amount" step="0.01" required></label>
     <label>Reason<input type="text" name="reason" minlength="3" maxlength="160" required></label>
     <button class="td-admin-secondary">Apply adjustment</button>
   </form>`;

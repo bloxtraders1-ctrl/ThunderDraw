@@ -26,6 +26,16 @@ function parseDollars(input, signed = false) {
   return match[1] ? -cents : cents;
 }
 
+// Only admin balance and reserve operations may exceed the standard transaction cap.
+function parseAdminDollars(input, signed = false) {
+  const value = input?.trim() || '';
+  const match = /^(-?)(\d{0,14})(?:\.(\d{1,2}))?$/.exec(value);
+  if (!match || (!match[2] && !match[3]) || (match[1] && !signed)) return null;
+  const cents = BigInt(match[2] || '0') * 100n + BigInt((match[3] || '').padEnd(2, '0'));
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return match[1] ? -Number(cents) : Number(cents);
+}
+
 function accountPolicy(wallet) {
   return wallet.controls || { status: 'active', limits: {} };
 }
@@ -101,7 +111,7 @@ function saveControls(wallet, fields, actor, target, now) {
 
 function adjustBalance(wallet, fields, actor, now) {
   const id = fields.get('requestId')?.toLowerCase();
-  const cents = parseDollars(fields.get('amount'), true);
+  const cents = parseAdminDollars(fields.get('amount'), true);
   const reason = fields.get('reason')?.trim() || '';
   if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id || '') || !cents || reason.length < 3 || reason.length > 160) {
     return { status: 400, error: 'Enter a nonzero adjustment and a reason between 3 and 160 characters.' };
@@ -130,6 +140,6 @@ function demoOddsDivisor(wallet) {
 
 module.exports = {
   accountStatuses, limitLabels, accountPolicy, accountHold, stakeLimit, trackDailyStake,
-  withdrawalLimit, depositLimit, parseDollars, saveControls, adjustBalance, audit,
+  withdrawalLimit, depositLimit, parseDollars, parseAdminDollars, saveControls, adjustBalance, audit,
   accountRoles, accountRole, playOddsDivisor, demoOddsDivisor
 };

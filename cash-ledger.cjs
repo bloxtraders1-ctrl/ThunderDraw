@@ -186,6 +186,12 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
       request_id TEXT,
       result TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS cash_daily_pack_claims (
+      account TEXT NOT NULL, level INTEGER NOT NULL, claim_id TEXT NOT NULL,
+      request_id TEXT, created_at INTEGER NOT NULL, result TEXT NOT NULL,
+      PRIMARY KEY(account, level, claim_id), UNIQUE(account, level, request_id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cash_daily_pack_latest ON cash_daily_pack_claims(account, level, created_at DESC);
     CREATE TABLE IF NOT EXISTS cash_plays (
       account TEXT NOT NULL,
       id TEXT NOT NULL,
@@ -375,6 +381,10 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
 
   const getWelcomeClaim = db.prepare('SELECT request_id, result FROM cash_welcome_claims WHERE account = ?');
   const writeWelcomeClaim = db.prepare('INSERT INTO cash_welcome_claims VALUES (?, ?, ?)');
+  const getDailyPackClaim = db.prepare('SELECT result FROM cash_daily_pack_claims WHERE account=? AND level=? ORDER BY created_at DESC,rowid DESC LIMIT 1');
+  const getDailyPackRequest = db.prepare('SELECT result FROM cash_daily_pack_claims WHERE account=? AND level=? AND request_id=?');
+  const listDailyPackClaims = db.prepare('SELECT level,result FROM (SELECT level,result,ROW_NUMBER() OVER (PARTITION BY level ORDER BY created_at DESC,rowid DESC) AS rn FROM cash_daily_pack_claims WHERE account=?) WHERE rn=1');
+  const writeDailyPackClaim = db.prepare('INSERT INTO cash_daily_pack_claims VALUES (?, ?, ?, ?, ?, ?)');
   const recentWagers = db.prepare(`SELECT stake FROM cash_plays WHERE account = ? AND created_at BETWEEN ? AND ?
     UNION ALL SELECT stake FROM cash_game_actions WHERE account = ? AND created_at BETWEEN ? AND ? AND stake > 0`);
   const activityRows = db.prepare(`SELECT id, game, stake, payout, signature, result, created_at, 0 AS source, rowid AS seq
@@ -528,6 +538,39 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
         : balance(account).available;
       const result = { ...claim, cashPayout, promoPayout: 0 };
       writeWelcomeClaim.run(account, requestId ?? null, JSON.stringify(result));
+      return { ...result, balanceCents };
+    });
+  }
+
+  // Hosted daily reward packs: persist the receipt and payout atomically.
+  // Never spend or credit the legacy JSON wallet for a hosted claim.
+  function claimDailyPack({ account, level, requestId, maxPayout, legacyClaim }, draw) {
+    ensure(accountPattern.test(account) && account !== gameReserveAccount && account !== rainEscrowAccount &&
+      Number.isSafeInteger(level) && level >= 1 && level <= 100 &&
+      (requestId === undefined || orderPattern.test(requestId)) && Number.isSafeInteger(maxPayout) && maxPayout >= 0,
+      'Invalid daily reward pack request.');
+    return atomic(() => {
+      const replay = requestId && getDailyPackRequest.get(account, level, requestId);
+      if (replay) return { ...JSON.parse(replay.result), balanceCents: balance(account).available, replayed: true };
+      const stored = getDailyPackClaim.get(account, level);
+      const current = stored && JSON.parse(stored.result);
+      const previous = current && (!legacyClaim || current.date >= legacyClaim.date) ? current : legacyClaim;
+      const date = now();
+      if (previous && previous.date + 86400000 > date) {
+        ensure(!requestId || previous.requestId === requestId, 'This pack is on its 24-hour cooldown.');
+        return { ...previous, balanceCents: balance(account).available, replayed: true };
+      }
+      ensure(balance(gameReserveAccount).available >= maxPayout, 'The game reserve cannot cover the daily packs right now.');
+      const claim = draw();
+      ensure(orderPattern.test(claim.id) && Array.isArray(claim.items) && claim.items.length > 0 &&
+        claim.items.every(item => Number.isSafeInteger(item.cents) && item.cents >= 0), 'Invalid daily pack payout.');
+      const cashPayout = claim.items.reduce((sum, item) => sum + item.cents, 0);
+      ensure(Number.isSafeInteger(cashPayout) && cashPayout <= maxPayout &&
+        Number.isSafeInteger(cashPayout * requirements.reward), 'Invalid daily pack payout.');
+      const balanceCents = cashPayout ? creditPromotion(account, gameReserveAccount, cashPayout,
+        cashPayout * requirements.reward, 'The game reserve cannot cover the daily packs right now.') : balance(account).available;
+      const result = { ...claim, date, requestId, cashPayout, promoPayout: 0 };
+      writeDailyPackClaim.run(account, level, claim.id, requestId ?? null, date, JSON.stringify(result));
       return { ...result, balanceCents };
     });
   }
@@ -1043,6 +1086,8 @@ function openCashLedger(file, { verify = verifyCashTransfer, now = Date.now } = 
     tipHistory: account => listTips.all(account, account),
     hasApprovedDeposit, meetsDepositRequirement, recordFreeBattleEntry, claimWelcome,
     welcomeClaim: account => JSON.parse(getWelcomeClaim.get(account)?.result ?? 'null'),
+    claimDailyPack,
+    dailyPackClaims: account => Object.fromEntries(listDailyPackClaims.all(account).map(row => [row.level, JSON.parse(row.result)])),
     stakedSince: (account, since, date) => recentWagers.all(account, since, date, account, since, date)
       .reduce((sum, row) => sum + BigInt(row.stake), 0n),
     activityRows: account => activityRows.all(account, account),

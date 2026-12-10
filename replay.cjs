@@ -48,7 +48,7 @@ const walletPages = require('./wallet-pages.cjs');
 const { cashWalletPage, cashWalletHeader, cashQueuePage, promoAdminPage } = require('./manual-cash-pages.cjs');
 const { migrateInventory, creditDrops } = require('./cash-settlement.cjs');
 const { adminRoute, isAdmin, adminPage } = require('./admin-page.cjs');
-const { accountPolicy, accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance, parseDollars } = require('./account-controls.cjs');
+const { accountPolicy, accountHold, stakeLimit, trackDailyStake, saveControls, adjustBalance, parseDollars, parseAdminDollars } = require('./account-controls.cjs');
 const { weekStart, raceWindow, racePrizes, trackRaceStake, decideRacePrize } = require('./weekly-race.cjs');
 const { racePage, creatorRacePage } = require('./race-page.cjs');
 const { cooldown, progression, addWager, awardLevelBonuses, welcomeAvailable, rewardPackLadder, rewardPackStatus, rankForPackSlot } = require('./levels.cjs');
@@ -252,6 +252,14 @@ function cashRoundState(accountId) {
 function cashWalletFields(accountId) {
   const balanceCents = accountId ? cashLedger?.balance(accountId).available ?? 0 : 0;
   return { balanceCents, cashBalanceCents: balanceCents };
+}
+
+function hostedDailyPackClaims(id, wallet) {
+  const claims = { ...wallet.dailyPackClaims };
+  for (const [level, claim] of Object.entries(cashLedger?.dailyPackClaims(id) || {})) {
+    if (!claims[level] || claim.date >= claims[level].date) claims[level] = claim;
+  }
+  return claims;
 }
 
 function cashWalletOptions(account) {
@@ -1550,7 +1558,7 @@ function openingPage(pack, account, reward, streamer) {
   const capturedPack = find(pack.id);
   const source = read(capturedPack || find(3)).toString('utf8');
   return packDocument(localize(source).replace(/<title>[^<]*<\/title>/,
-    () => '<title>' + escapeHTML(pack.name) + ' | ThunderDraw</title>'), pack, account, reward, capturedPack ? pack.id : 3, streamer, hostedDemoOnly && (reward ? reward.kind !== 'welcome' || !cashLedger : !cashGameEnabled('packs')));
+    () => '<title>' + escapeHTML(pack.name) + ' | ThunderDraw</title>'), pack, account, reward, capturedPack ? pack.id : 3, streamer, hostedDemoOnly && (reward ? !cashLedger : !cashGameEnabled('packs')));
 }
 
 const payoutAssets = '<link rel="stylesheet" href="/_local/payout-popup.css"><script defer src="/_local/payout-popup.js"></script><script defer src="/_local/originals-odds.js"></script>';
@@ -1876,7 +1884,7 @@ const server = http.createServer(async (req,res) => {
         let result;
         try {
           result = cashLedger.moveGameReserve({ id: fields.get('id'), operator: requester.id,
-            direction: operation.slice(8), cents: parseDollars(fields.get('amount')) });
+            direction: operation.slice(8), cents: parseAdminDollars(fields.get('amount')) });
         } catch (error) {
           if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
           return req.headers.accept === 'application/json'
@@ -1963,7 +1971,7 @@ const server = http.createServer(async (req,res) => {
         let result;
         try {
           result = cashLedger.adjustCashBalance({ id: fields.get('requestId'), actor: requester.id, account: target,
-            mode, amount: parseDollars(fields.get('amount'), mode === 'adjust'), expected: /^\d+$/.test(fields.get('expected') ?? '') ? Number(fields.get('expected')) : null,
+            mode, amount: parseAdminDollars(fields.get('amount'), mode === 'adjust'), expected: /^\d+$/.test(fields.get('expected') ?? '') ? Number(fields.get('expected')) : null,
             reason: fields.get('reason')?.trim() });
         } catch (error) {
           if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
@@ -2229,9 +2237,10 @@ const server = http.createServer(async (req,res) => {
       const wallet = readLocalWallet(walletPath);
       if (game === 'rewards') {
         const welcomeClaim = cashLedger?.welcomeClaim(account.id) ?? wallet.welcomePackClaim;
+        const dailyClaims = hostedDailyPackClaims(account.id, wallet);
         const claims = url.searchParams.get('reward') === 'welcome' ? [welcomeClaim]
-          : url.searchParams.has('reward') ? [wallet.dailyPackClaims?.[url.searchParams.get('reward')]]
-            : [welcomeClaim, ...Object.values(wallet.dailyPackClaims || {})];
+          : url.searchParams.has('reward') ? [dailyClaims[url.searchParams.get('reward')]]
+            : [welcomeClaim, ...Object.values(dailyClaims)];
         const receipt = claims.filter(claim => claim?.fairness && showHistoryDate(claim.date) && (!id || String(claim.packId) === id))
           .sort((a, b) => b.date - a.date)[0];
         return json(receipt ? { fairness: receipt.fairness, items: receipt.items } : {});
@@ -2346,7 +2355,7 @@ const server = http.createServer(async (req,res) => {
         const handle = params.get('tab') === 'tools' && creatorHandles(profiles.list()).find(profile => profile.id === account.id)?.handle;
         const boardURL = handle && publishedCampaign(current) ? local + creatorRaceURL(handle) : '';
         return send(status, 'text/html; charset=utf-8', documentPage('Streamer Dashboard',
-          streamerPage(account, current, affiliateStats(account, current), { local, params, now: Date.now(), packs: catalog, coinflipEnabled, balancePlayAvailable: !hostedDemoOnly, error, boardURL }), '',
+          streamerPage(account, current, affiliateStats(account, current), { local, params, now: Date.now(), packs: catalog, coinflipEnabled, balancePlayAvailable: !hostedDemoOnly, hostedCashBalance: hostedDemoOnly && cashLedger ? cashLedger.balance(account.id).available : null, error, boardURL }), '',
           '<link rel="stylesheet" href="/_local/streamer.css"><script defer src="/_local/streamer.js"></script><script defer src="/_local/streamer-charts.js"></script><script defer src="/_local/streamer-banner.js"></script>'));
       };
       if (route === '/en/streamer' && req.method === 'GET') return renderStreamer(200, url.searchParams);
@@ -2446,7 +2455,8 @@ const server = http.createServer(async (req,res) => {
       if (!account) return {};
       const wallet = cashRewardWallet(account.id, readLocalWallet(walletPath));
       const hostedWelcomeClaim = cashLedger?.welcomeClaim(account.id);
-      return hostedWelcomeClaim ? { ...wallet, welcomePackClaim: hostedWelcomeClaim } : wallet;
+      return { ...wallet, ...(hostedWelcomeClaim && { welcomePackClaim: hostedWelcomeClaim }),
+        dailyPackClaims: hostedDailyPackClaims(account.id, wallet) };
     };
     const renderRewards = (status, error) => send(status, 'text/html; charset=utf-8', documentPage('Rewards',
       rewardsPage(rewardPacks, {
@@ -2497,7 +2507,24 @@ const server = http.createServer(async (req,res) => {
           if (progression(updated).rewarded < progression(updated).level) return reject(409, 'The reward reserve cannot cover all earned bonuses yet.');
           return wantsJSON ? json({ cents: after-before, balanceCents:after, cashBalanceCents:after }) : redirectTo(res, '/en/raffles?bonus=1');
         }
-        if (action !== 'welcome') return reject(403, 'This reward is currently unavailable.');
+        if (action === 'daily') {
+          const wallet = rewardWallet();
+          const hold = accountHold(wallet);
+          if (hold) return reject(hold.status, hold.error);
+          const rank = rankForPackSlot(level);
+          if (progression(wallet).wagered < rank.target) return reject(403, 'Reach ' + rank.name + ' to unlock its daily pack.');
+          const count = vip.isVip(wallet) ? 2 : 1;
+          const maxPayout = count * pack.drops.reduce((max, item) => item.weight > 0 ? Math.max(max, item.cents) : max, 0);
+          try {
+            const claim = cashLedger.claimDailyPack({ account: account.id, level, requestId, maxPayout,
+              legacyClaim: readLocalWallet(walletPath).dailyPackClaims?.[level] }, () => drawReward(count));
+            return wantsJSON ? json({ ...claim, cashBalanceCents: claim.balanceCents })
+              : redirectTo(res, '/en/raffles?claim=' + claim.id);
+          } catch (error) {
+            if (!(error instanceof cashLedgerModule.CashLedgerError)) throw error;
+            return reject(409, error.message);
+          }
+        }
         const wallet = readLocalWallet(walletPath);
         const hold = accountHold(wallet);
         if (hold) return reject(hold.status, hold.error);

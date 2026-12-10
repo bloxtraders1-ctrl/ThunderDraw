@@ -1,0 +1,31 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),net=require('node:net');
+const {once}=require('node:events'),{spawn}=require('node:child_process'),{randomUUID}=require('node:crypto');
+const {createAccounts}=require('./accounts.cjs'),{termsVersion}=require('./terms-version.cjs'),{openCashLedger,gameReserveAccount}=require('./cash-ledger.cjs'),{DatabaseSync}=require('node:sqlite');
+const data=fs.mkdtempSync(path.join(os.tmpdir(),'td-daily-http-')),dir=path.join(data,'.td-accounts');fs.mkdirSync(dir);
+const profiles=createAccounts(dir),password=randomUUID(),origin='https://fixture.example.invalid';
+const make=async name=>profiles.signUp(new URLSearchParams({name,email:name.toLowerCase()+'@example.invalid',password,acceptTerms:'1',termsVersion}));
+let child;
+(async()=>{
+ const a=await make('Creator'),b=await make('VipPlayer'),c=await make('Guest'),admin=await make('Operator');
+ const wallet=(p,w)=>fs.writeFileSync(path.join(dir,p.id+'.json'),JSON.stringify({balanceCents:0,prizes:[],...w}));
+ wallet(a,{controls:{role:'streamer'},streamer:{terms:{dailyCents:500,minimumMinutes:0}}});wallet(b,{controls:{role:'vip-user'}});wallet(admin,{profileSecurity:{totp:{fixture:true}}});
+ const ledgerPath=path.join(data,'cash.sqlite');openCashLedger(ledgerPath).close();
+ const db=new DatabaseSync(ledgerPath);for(const account of [a.id,b.id,admin.id,gameReserveAccount])db.prepare('INSERT INTO cash_balances VALUES(?,?,0)').run(account,100000000);db.close();
+ const ledger=openCashLedger(ledgerPath);for(const account of [a.id,b.id])ledger.playInstant({account,treasury:gameReserveAccount,id:randomUUID(),game:'packs',stake:100000,maxPayout:100000,signature:'{}'},()=>({result:{},payout:100000}));ledger.close();
+ const listener=net.createServer().listen(0,'127.0.0.1');await once(listener,'listening');const port=listener.address().port;await new Promise(r=>listener.close(r));
+ child=spawn(process.execPath,['replay.cjs'],{env:{...process.env,RENDER:'true',RENDER_EXTERNAL_URL:origin,THUNDERDRAW_PUBLIC_ORIGIN:origin,PORT:String(port),THUNDERDRAW_DATA_DIR:data,THUNDERDRAW_ADMIN_IDS:admin.id,THUNDERDRAW_CASHIER_ENABLED:'1',THUNDERDRAW_CASH_PLAY_ENABLED:'1',THUNDERDRAW_CASH_TREASURY_ID:admin.id,DEPOSIT_USDC_ERC20_ADDRESS:'0x'+'d'.repeat(40)},stdio:['ignore','pipe','pipe']});
+ await new Promise((resolve,reject)=>{let out='';let timer=setTimeout(()=>reject(Error('startup '+out)),8000);for(const stream of [child.stdout,child.stderr])stream.on('data',v=>{out+=v;if(out.includes('Cash play enabled.')&&out.includes('Server running on port')){clearTimeout(timer);resolve();}});child.once('exit',c=>{clearTimeout(timer);reject(Error('server exit '+c+' '+out));});});
+ function send(route,body,cookie,headers={}){return new Promise((resolve,reject)=>{const req=http.request({hostname:'127.0.0.1',port,path:route,method:body===undefined?'GET':'POST',headers:{host:new URL(origin).host,origin,accept:'application/json',...(cookie&&{cookie}),...headers}},res=>{let text='';res.setEncoding('utf8');res.on('data',v=>text+=v);res.on('end',()=>{let json;try{json=JSON.parse(text);}catch{}resolve({status:res.statusCode,json,text,headers:res.headers});});});req.on('error',reject);req.end(body===undefined?undefined:new URLSearchParams(body).toString());});}
+ const login=async p=>(await send('/auth/signin',{email:p.email,password})).headers['set-cookie'].find(x=>x.startsWith('__Host-td_session=')).split(';')[0];
+ const ac=await login(a),bc=await login(b),cc=await login(c);
+ const page=await send('/en/streamer',undefined,ac);assert.equal(page.status,200);assert.match(page.headers['content-security-policy'],/form-action 'self'/);assert.match(page.text,/Cash wallet/);
+ assert.equal((await send('/api/streamer/action',{action:'start'},ac)).status,200);assert.match((await send('/en/streamer',undefined,ac)).text,/Session active/);assert.equal((await send('/api/streamer/action',{action:'end',link:'https://example.invalid/live'},ac)).status,200);assert.match((await send('/en/streamer',undefined,ac)).text,/Watch stream/);
+ const rewardPack=require('./levels.cjs').rewardPackLadder(require('./catalog.json'))[0];
+ const rewardRoute='/en/mystery-boxes/'+rewardPack.id+'?reward=1';
+ const opening=await send(rewardRoute,undefined,ac);assert.equal(opening.status,200);const context=JSON.parse(opening.text.match(/<script type="application\/json" id="td-pack-context">(.*?)<\/script>/s)[1]);assert.equal(context.reward,'daily');assert.equal(context.locked,false);assert.ok(!context.demoOnly);
+ const claim=async(cookie,requestId)=>send('/api/account/rewards',{action:'daily',level:1},cookie,{'x-open-request':requestId});
+ assert.equal((await claim(cc,randomUUID())).status,403);const rid=randomUUID(),first=await claim(ac,rid);assert.equal(first.status,200,first.text);assert.equal(first.json.items.length,1);const double=await claim(bc,randomUUID());assert.equal(double.status,200,double.text);assert.equal(double.json.items.length,2);assert.equal((await claim(ac,rid)).json.id,first.json.id);assert.equal((await claim(ac,randomUUID())).status,409);
+ const latest=await send('/api/fairness/latest?game=rewards&reward=1',undefined,ac);assert.equal(latest.json.fairness.id,first.json.fairness.id);assert.match((await send('/en/raffles?claim='+first.json.id,undefined,ac)).text,/Packs opened/);
+ console.log('PASS: hosted streamer page, session start and end, server persistence, eligibility, ordinary and VIP pack counts, daily retry and cooldown, fairness and reward receipt rendering.');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(child&&!child.killed&&child.exitCode===null){const closed=once(child,'exit');child.kill();await closed;}fs.rmSync(data,{recursive:true,force:true});});
