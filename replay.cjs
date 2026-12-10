@@ -288,6 +288,13 @@ function settledCashBets(id, cutoff = 0) {
   return bets;
 }
 
+function rainQualifyingWager(id, now) {
+  if (!cashLedger) return 0n;
+  return settledCashBets(id, now - rainWagerWindow).reduce((total, bet) =>
+    bet.date <= now && Number.isSafeInteger(bet.credit) && bet.credit > 0
+      ? total + BigInt(bet.credit) : total, 0n);
+}
+
 function syncCashRewards(id, wallet = readLocalWallet(accountWalletPath(id)), now = Date.now(), observedAt = now) {
   if (!hostedDemoOnly || !cashLedger) return wallet;
   return cashLedger.updateRewards(id, (state, credit) => {
@@ -459,7 +466,7 @@ const liveChat = createLiveChat(accountsDirectory, (id, cents, timestamp, tips) 
     return { saved: true };
   }), (id, now) => chatAccess(readLocalWallet(accountWalletPath(id)), now,
     hostedDemoOnly ? cashLedger?.stakedSince(id, now - battleWagerWindow, now) ?? 0n : undefined,
-    hostedDemoOnly ? cashLedger?.stakedSince(id, now - rainWagerWindow, now) ?? 0n : undefined),
+    hostedDemoOnly ? rainQualifyingWager(id, now) : undefined),
   tip => hostedDemoOnly ? cashRainOperation(() => {
     const hold = accountHold(readLocalWallet(accountWalletPath(tip.account)));
     return hold || cashLedger.debitRainTip(tip);
@@ -820,10 +827,12 @@ function affiliateStats(account, wallet) {
   }).sort((a, b) => b.createdAt - a.createdAt);
   const staked = referrals.reduce((total, referral) => total + referral.staked, 0);
   const deposits = referrals.reduce((total, referral) => total + referral.deposits, 0);
-  const claimed = wallet.affiliateClaimedCents || 0;
+  const hostedClaimed = hostedDemoOnly && cashLedger ? (cashLedger.rewardState(account.id).affiliateHostedClaimedCents || 0) : 0;
+  const claimed = (wallet.affiliateClaimedCents || 0) + hostedClaimed;
   const checkpoint = wallet.referralCommission || { rate: affiliateRate, staked: 0, earned: 0 };
   const earned = checkpoint.earned + Math.floor(Math.max(0, staked - checkpoint.staked) * checkpoint.rate / 100);
   return { referrals, staked, deposits, claimed, rate: checkpoint.rate, earned,
+    hostedClaimed, requiresReview: Boolean(hostedDemoOnly && referrals.some(referral => referral.staked > 0 && !Number.isSafeInteger(referral.referredAt))),
     active: referrals.filter(referral => referral.staked > 0).length, available: Math.max(0, earned - claimed) };
 }
 
@@ -2834,7 +2843,6 @@ const server = http.createServer(async (req,res) => {
     }
     if (credentialRoutes.has(route) && req.method === 'POST') {
       if (req.headers.origin !== local) return send(403, 'text/plain', 'Use the ThunderDraw account page.');
-      if (hostedDemoOnly && route === '/auth/claim') return send(403, 'application/json', '{"message":"Balance credits are unavailable."}');
       if (route === '/auth/sign-out') return googleAuth.signOut(req, res);
       const authForm = route === '/auth/signup' || route === '/auth/signin';
       const destination = {
@@ -2864,6 +2872,39 @@ const server = http.createServer(async (req,res) => {
         if (route === '/auth/profile') {
           profiles.update(account.id, await credentialFields(req));
           return redirectTo(res, '/en/account?status=saved');
+        }
+        if (hostedDemoOnly && route === '/auth/claim') {
+          const wallet = readLocalWallet(walletPath);
+          const failClaim = (status, code, message) => wantsJSON
+            ? send(status, 'application/json', JSON.stringify({ message }))
+            : redirectTo(res, '/en/affiliate?status=' + code);
+          if (accountHold(wallet)) return failClaim(403, 'restricted', 'Referral claims are paused for this account.');
+          if (!cashLedger) return failClaim(503, 'busy', 'The cash wallet is unavailable.');
+          const stats = affiliateStats(account, wallet);
+          if (stats.requiresReview) return failClaim(409, 'affiliateReview', 'Historical referral binding dates require review before earnings can be credited.');
+          try {
+            const claim = cashLedger.updateRewards(account.id, (state, credit) => {
+              const previous = state.affiliateHostedClaimedCents || 0;
+              const legacy = wallet.affiliateClaimedCents || 0;
+              const available = Math.max(0, stats.earned - legacy - previous);
+              if (![previous, legacy, stats.earned, available, previous + available].every(n => Number.isSafeInteger(n) && n >= 0)) return { error: 'busy' };
+              if (!available) return { error: 'noCredits' };
+              if (available < minimumAffiliateClaimCents) return { error: 'minimumCredits' };
+              // Claim counter, reserve debit, credit and existing reward turnover are atomic.
+              if (!credit('affiliate:hosted:' + (previous + available), available)) return { error: 'affiliateReserve' };
+              state.affiliateHostedClaimedCents = previous + available;
+              return { available };
+            });
+            if (claim.error) return failClaim(409, claim.error, {
+              noCredits: 'There are no referral credits to claim yet.', minimumCredits: 'You need at least $10.00 in unclaimed affiliate earnings.',
+              affiliateReserve: 'The reward reserve cannot cover this claim right now.', busy: 'The account is busy. Try again.'
+            }[claim.error]);
+            return wantsJSON ? json({ claimedCents: claim.available, balanceCents: cashLedger.balance(account.id).available })
+              : redirectTo(res, '/en/affiliate?status=claimed');
+          } catch (error) {
+            if (error instanceof cashLedgerModule.CashLedgerError) return failClaim(409, 'busy', error.message);
+            throw error;
+          }
         }
         const claim = updateLocalWallet(walletPath, wallet => {
           if (accountHold(wallet)) return { error: 'restricted' };

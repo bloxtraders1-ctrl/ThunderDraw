@@ -1,0 +1,31 @@
+'use strict';
+// Focused test of production functions, without starting a live server.
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync(path.join(__dirname, 'live-chat.cjs'), 'utf8');
+const scope = { module: { exports: {} }, require: name => name.startsWith('node:') ? require(name) : {} };
+vm.runInNewContext(source, scope);
+const { chatAccess, rainWagerWindow } = scope.module.exports;
+const replay = fs.readFileSync(path.join(__dirname, 'replay.cjs'), 'utf8');
+const helper = replay.match(/function rainQualifyingWager\(id, now\) \{[\s\S]*?\n\}/)[0];
+const now = 2000000000000;
+let bets = [];
+const context = { cashLedger: {}, rainWagerWindow, settledCashBets: (id, cutoff) => bets.filter(b => b.date >= cutoff) };
+vm.runInNewContext(helper, context);
+function left(rows) { bets = rows; return chatAccess({}, now, 12500n, context.rainQualifyingWager('player', now)).rainWagerLeft; }
+assert.equal(left([{ stake: 50000, credit: 19900, date: now }]), 101);
+assert.equal(left([{ stake: 50000, credit: 20000, date: now }]), 1);
+assert.equal(left([{ stake: 50000, credit: 20001, date: now }]), 0);
+assert.equal(left([{ stake: 100000, credit: 0, date: now }, { stake: 100000, date: now }, { credit: 50000, date: now+1 }, { credit: 50000, date: now-rainWagerWindow-1 }]), 20001);
+assert.equal(left([{ credit: 10000, date: now-1 }, { credit: 10001, date: now }]), 0);
+assert.equal(chatAccess({}, now, 12499n, 20001n).battleWagerLeft, 1);
+assert.equal(chatAccess({}, now, 12500n, 20001n).battleWagerLeft, 0);
+assert.equal(chatAccess({referralEvents:[{date:now,cents:20000}]}, now).rainWagerLeft, 1);
+assert.equal(chatAccess({referralEvents:[{date:now,cents:20001}]}, now).rainWagerLeft, 0);
+context.cashLedger = null;
+assert.equal(context.rainQualifyingWager('player', now), 0n);
+assert(replay.includes('hostedDemoOnly ? rainQualifyingWager(id, now) : undefined)'));
+assert(replay.includes('cashLedger?.stakedSince(id, now - battleWagerWindow, now)'));
+console.log('PASS: qualifying vs raw stakes, strict $200 boundary, expired/future credits, invalid credits, legacy eligibility and unchanged battle requirement');

@@ -173,6 +173,14 @@ function boardGamePage(kind, signedIn) {
             `<button type="button" data-board-random hidden>${kind === 'towers' ? 'Pick Random' : 'Pick a random tile'}</button>` : ''}
           <button type="button" data-board-retry hidden>Retry last action</button>
         </form>
+        <section data-board-auto-controls hidden>
+          <label for="td-board-auto-count">Demo auto rounds (1–10)</label>
+          <input id="td-board-auto-count" data-board-auto-count type="number" min="1" max="10" step="1" value="5">
+          <button type="button" class="td-house-primary" data-board-auto-start>Start demo auto</button>
+          <button type="button" data-board-auto-stop hidden>Stop demo auto</button>
+          <p data-board-auto-status role="status"></p>
+          <p>Demo credits only. ${kind === 'keno' ? 'Uses your selected numbers.' : 'Reveals one random tile per round, then cashes out if successful.'}</p>
+        </section>
         <p class="td-house-error" data-house-error role="alert"></p>
         <button type="button" data-reset-demo hidden>Reset demo balance</button>
         <details class="td-house-rules"><summary>Game rules</summary><p>${copy.rules}</p></details>

@@ -21,6 +21,11 @@
   const clear = find('[data-board-clear]');
   const retry = find('[data-board-retry]');
   const reset = find('[data-reset-demo]');
+  const autoControls = find('[data-board-auto-controls]');
+  const autoCount = find('[data-board-auto-count]');
+  const autoStart = find('[data-board-auto-start]');
+  const autoStop = find('[data-board-auto-stop]');
+  const autoStatus = find('[data-board-auto-status]');
   const toggle = find('[data-house-demo]');
   const demoBalanceRow = find('[data-demo-balance-row]');
   const demoBalance = find('[data-house-balance]');
@@ -54,6 +59,8 @@
   let shownDraw = [];
   let drawing = false;
   let tableKey = '';
+  let autoRunning = false;
+  let autoStopped = false;
 
   function session(renew = false) {
     if (!renew && demoSession) return demoSession;
@@ -64,6 +71,7 @@
   }
 
   async function request(command) {
+    if (autoRunning && mode !== 'demo') throw new Error('Automatic rounds are demo only.');
     const query = new URLSearchParams({ mode });
     if (mode === 'demo') query.set('session', session());
     const response = await (window.tdFairness?.request || fetch)('/api/' + game + '?' + query, command
@@ -114,7 +122,7 @@
   function renderTiles() {
     const round = state?.round;
     const active = activeRound();
-    const locked = busy || Boolean(pending);
+    const locked = busy || Boolean(pending) || autoRunning;
     const difficulty = round?.difficulty ?? setting.value;
     const towerQuotes = [];
     const towerStake = isTowers ? (round?.stakeCents ?? (stake.validity.valid ? cents() : 0)) : 0;
@@ -205,7 +213,7 @@
   function render() {
     const round = state?.round;
     const active = activeRound();
-    const locked = busy || Boolean(pending);
+    const locked = busy || Boolean(pending) || autoRunning;
     const amount = cents();
     demoBalanceRow.hidden = mode !== 'demo';
     demoBalance.textContent = mode === 'demo' && state ? money(state.balanceCents) : '—';
@@ -218,7 +226,15 @@
     start.disabled = locked || !state || !stake.value || !stake.validity.valid || amount > state.balanceCents || (isKeno && !picks.size);
     start.textContent = round?.status === 'finished' && !isKeno ? (isMines ? 'New round' : 'New climb') : defaultStart;
     retry.hidden = !pending;
-    retry.disabled = busy;
+    retry.disabled = busy || autoRunning;
+    if (autoControls) {
+      autoControls.hidden = mode !== 'demo';
+      autoCount.disabled = locked || Boolean(active);
+      autoStart.hidden = autoRunning;
+      autoStart.disabled = start.disabled || Boolean(active) || !autoCount.validity?.valid;
+      autoStop.hidden = !autoRunning;
+      autoStop.disabled = autoStopped;
+    }
     reset.hidden = mode !== 'demo' || !state || Boolean(active) || state.balanceCents >= Math.round(Number(stake.min) * 100);
     reset.disabled = locked;
     if (isKeno) {
@@ -359,7 +375,7 @@
   }
 
   async function play(fields, keyboard = false) {
-    if (busy || !state) return;
+    if (busy || !state) return false;
     if (!pending) pending = { ...fields, id: crypto.randomUUID() };
     const command = pending;
     const previous = state.round;
@@ -418,6 +434,7 @@
         else if (isMines && reveal) sound.mine('diamond', round.picks.length);
         else sound.tick(reveal ? Math.min(.95, round.picks.length / 8) : .12);
       }
+      return true;
     } catch (reason) {
       if (reason.status >= 400 && reason.status < 500) pending = undefined;
       if (reason.status === 409) {
@@ -431,6 +448,7 @@
       if (isKeno) shownDraw = state.round?.drawn ?? [];
       showStatus(state.round);
       error.textContent = pending ? 'Connection interrupted. Retry the last action to recover its result.' : reason.message;
+      return false;
     } finally {
       door?.removeAttribute(pendingAttribute);
       busy = false;
@@ -447,9 +465,66 @@
     showStatus(null);
   }
 
+  function stopAuto() {
+    if (!autoRunning) return;
+    autoStopped = true;
+    autoStatus.textContent = 'Stopping after the current action…';
+    render();
+  }
+
+  // A bounded, local demo run. It cannot select the cash wallet, restart itself,
+  // or continue while hidden. Stop leaves any active demo round to manual play.
+  async function runAuto() {
+    if (mode !== 'demo' || autoRunning || busy || pending || !state || activeRound() ||
+        start.disabled || document.hidden || !autoCount.validity?.valid) return;
+    const total = Number(autoCount.value);
+    if (!Number.isInteger(total) || total < 1 || total > 10) return;
+    const amount = cents();
+    const terms = isMines ? { mines: setting.value } : isTowers ? { difficulty: setting.value }
+      : { picks: [...picks].join(','), risk: setting.value };
+    autoRunning = true;
+    autoStopped = false;
+    let completed = 0;
+    let reason = '';
+    const allowed = () => !autoStopped && !document.hidden && mode === 'demo';
+    render();
+    try {
+      while (completed < total && allowed()) {
+        if (pending || activeRound() || !state || amount > state.balanceCents) { reason = 'Demo balance too low or unfinished round.'; break; }
+        autoStatus.textContent = 'Demo round ' + (completed + 1) + ' of ' + total;
+        if (!await play({ action: 'start', stake: amount, ...terms })) { reason = 'Demo action failed.'; break; }
+        if (!isKeno && allowed() && activeRound()) {
+          const round = activeRound();
+          const count = isMines ? odds.mines.size : odds.towers.difficulties[round.difficulty].doors;
+          const tile = Math.floor(Math.random() * count);
+          if (!await play({ action: 'reveal', tile, roundId: round.id, revision: round.revision })) { reason = 'Demo reveal failed.'; break; }
+          if (allowed() && activeRound()?.picks.length) {
+            const current = activeRound();
+            if (!await play({ action: 'cashout', roundId: current.id, revision: current.revision })) { reason = 'Demo cash out failed.'; break; }
+          }
+        }
+        if (activeRound()) break;
+        completed++;
+        if (completed < total && allowed()) await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    } catch (error) { reason = 'Demo run interrupted.'; }
+    finally {
+      autoRunning = false;
+      autoStopped = false;
+      autoStatus.textContent = completed + ' of ' + total + ' demo rounds completed.' + (reason ? ' ' + reason : '') +
+        (activeRound() ? ' Finish the active demo round manually.' : '');
+      render();
+    }
+  }
+  autoCount?.addEventListener('input', render);
+  autoStart?.addEventListener('click', () => void runAuto());
+  autoStop?.addEventListener('click', stopAuto);
+  document.addEventListener?.('visibilitychange', () => { if (document.hidden) stopAuto(); });
+  window.addEventListener('pagehide', stopAuto);
+
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (busy || pending || !state || activeRound() || !form.checkValidity() || start.disabled) return;
+    if (autoRunning || busy || pending || !state || activeRound() || !form.checkValidity() || start.disabled) return;
     const terms = isMines ? { mines: setting.value } : isTowers ? { difficulty: setting.value }
       : { picks: [...picks].join(','), risk: setting.value };
     void play({ action: 'start', stake: cents(), ...terms }, event.submitter?.matches(':focus-visible'));
@@ -475,7 +550,7 @@
 
   grid.addEventListener('click', event => {
     const tile = event.target.closest('[data-tile]');
-    if (!tile || tile.disabled || busy || pending || !state) return;
+    if (autoRunning || !tile || tile.disabled || busy || pending || !state) return;
     if (!isKeno) {
       revealTile(tile, event.detail === 0);
       return;
@@ -493,11 +568,11 @@
   });
   cash?.addEventListener('click', event => {
     const round = activeRound();
-    if (round?.picks.length && !pending) void play({ action: 'cashout', roundId: round.id, revision: round.revision }, event.detail === 0);
+    if (!autoRunning && round?.picks.length && !pending) void play({ action: 'cashout', roundId: round.id, revision: round.revision }, event.detail === 0);
   });
-  retry.addEventListener('click', event => { if (pending) void play(pending, event.detail === 0); });
+  retry.addEventListener('click', event => { if (!autoRunning && pending) void play(pending, event.detail === 0); });
   random?.addEventListener('click', event => {
-    if (busy || pending) return;
+    if (autoRunning || busy || pending) return;
     if (!isKeno) {
       const round = activeRound();
       if (!round) return;
@@ -523,7 +598,7 @@
     render();
   });
   toggle.addEventListener('click', () => {
-    if (!signedIn || busy || pending) return;
+    if (autoRunning || !signedIn || busy || pending) return;
     if (demoOnly) return;
     mode = mode === 'demo' ? 'balance' : 'demo';
     if (mode === 'demo') session(true);
@@ -531,7 +606,7 @@
     void load();
   });
   reset.addEventListener('click', () => {
-    if (mode !== 'demo' || busy || pending || activeRound()) return;
+    if (autoRunning || mode !== 'demo' || busy || pending || activeRound()) return;
     session(true);
     state = undefined;
     void load();

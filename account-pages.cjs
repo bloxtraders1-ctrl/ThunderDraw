@@ -70,6 +70,8 @@ const notices = {
   noCredits: 'There are no referral credits to claim yet.',
   restricted: 'Referral claims are paused for this account.',
   rate: 'Too many attempts. Wait a minute and try again.',
+  affiliateReview: 'Historical referral binding dates require review before earnings can be credited. Contact support.',
+  affiliateReserve: 'The reward reserve cannot cover this claim right now. Your earnings remain available to claim later.',
   busy: 'The account is busy. Try again.'
 };
 const notice = status => Object.hasOwn(notices, status)
@@ -142,7 +144,7 @@ function statsGrid(items, icons = false) {
 
 function affiliatePage(account, wallet, affiliate, local) {
   const url = local + '/en/join?ref=' + account.code;
-  const claimable = affiliate.available >= minimumAffiliateClaimCents && !accountHold(wallet);
+  const claimable = affiliate.available >= minimumAffiliateClaimCents && !accountHold(wallet) && !affiliate.requiresReview && !wallet.cashWalletUnavailable;
   const withdrawable = affiliateWithdrawalBalance(wallet);
   return `<section class="td-affiliate-banner"><div><h2>Invite players</h2>
     <p class="td-affiliate-rate"><strong>${affiliate.rate ?? affiliateRate}%</strong> affiliate commission</p>
@@ -172,7 +174,8 @@ function affiliatePage(account, wallet, affiliate, local) {
     </div>
     <strong class="td-claim-amount">${credits(affiliate.available)}</strong>
     <p>$${credits(minimumAffiliateClaimCents)} minimum to claim. Claimed earnings go to your main wallet.</p>
-    ${withdrawable ? `<a href="/en/wallet?tab=withdraw" data-open-deposit="withdraw">Withdraw earnings from wallet ↗</a>` : ''}
+    ${affiliate.requiresReview ? '<p>Historical referral binding dates require review before claiming. Contact support.</p>' : ''}
+    ${withdrawable || affiliate.hostedClaimed ? `<a href="/en/wallet?tab=withdraw" data-open-deposit="withdraw">Withdraw earnings from wallet ↗</a>` : ''}
   </section>
   ${account.referredBy ? '' : `<section id="td-bind-invite" class="td-profile-card">
     <h2>Link an invite code</h2><p>Apply the code of the player who referred you.</p>
@@ -350,7 +353,7 @@ function profilePage(account, wallet, affiliate, local, route, status, recentBat
   const { rank, next, remaining, progress } = rankProgress(wagered);
   const accountId = account.id.slice(0, 12).toUpperCase();
   const restriction = accountHold(wallet);
-  const limits = Object.entries(accountPolicy(wallet).limits);
+  const limits = Object.entries(accountPolicy(wallet).limits || {});
   const collected = [...new Map([...(wallet.packHistory || []), ...(wallet.cartTransactions || [])
     .flatMap(receipt => receipt.items || [])].map(item => [item.id, item])).values()]
     .filter(item => visibleHistoryDate(wallet, item.date));

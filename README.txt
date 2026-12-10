@@ -1,6 +1,5 @@
-THUNDERDRAW PRIVATE STAGING
-
-Read LAUNCH-READINESS.md before running.
-Use START.cmd on Windows or sh start.sh on Linux/macOS.
-This is a local virtual-credit build; do not deploy publicly or accept payments.
-LEGACY-README.txt describes the previous build, not the staging configuration.
+ThunderDraw — Rain qualifying wager update
+Replace replay.cjs, live-chat.cjs, and product/live-chat.js together. Back up the current copies first.
+Baseline: replay.cjs from ThunderDraw_Affiliate_Demo_Auto_Update.zip; chat files from original uploaded RAR. If you have made further changes to these files, merge the small Rain changes instead of overwriting them.
+Rain now requires strictly more than $200.00 (minimum $200.01) in qualifying wager credits within the existing rolling 30-day window. It uses the existing settled cash activity projection; raw stakes, demo wagers, future and invalid credits are not counted. No changes to game weighting, deposits, cash play, payouts, Rain amount or interval, or battle requirements.
+Checks: node --check on three files and node verify-rain-qualifying.cjs. Focused function tests use mocked settled records; no full hosted or live test performed. Existing cash receipt projection can reconstruct qualifying credits from older receipts when possible. Test in staging and review applicable promotion rules before deployment.
