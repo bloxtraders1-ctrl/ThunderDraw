@@ -41,6 +41,7 @@ const noticeText = {
   'pay-race-prize': 'Race prize credited to the player’s balance.',
   'disqualify-race-prize': 'Player disqualified from this race’s prize.',
   'save-deposit-address': 'Deposit address saved.',
+  'request-deposit-address': 'Address change request recorded for verification. The receiving address has not changed.',
   'creator-settings': 'Streamer terms saved.',
   'creator-cashout-pay': 'Streamer cashout approved.',
   'creator-cashout-reject': 'Streamer cashout declined.',
@@ -324,11 +325,23 @@ function auditPage(entries, adjustments) {
       </tbody></table></div>` : '<p>No admin changes recorded yet.</p>'}</section>`;
 }
 
-function depositSettingsPage(config) {
+function depositSettingsPage(config, active, requests, mayRequest, cashierAvailable) {
   return `<section class="td-admin-section"><h2>Deposit addresses</h2>
-    <p>These networks are configured for future deposits. The staging cashier is disabled.</p>
+    <p>${cashierAvailable ? 'Live cash ledger available. Configured receiving addresses are shown below.' : 'Live cash ledger unavailable. Configured addresses are not confirmation of payment availability.'}</p>
+    <p>Address requests are recorded for independent wallet ownership verification and review. Submitting a request does not change where customer funds are sent.</p>
     <div class="td-admin-addresses">${Object.entries(depositAddresses).flatMap(([currency, networks]) =>
-      Object.keys(networks).map(network => `<div><strong>${currency} · ${escapeHTML(network)}</strong>${statusBadge('pending', 'Disabled')}</div>`)).join('')}</div>
+      Object.keys(networks).map(network => {
+        const current = active[currency]?.[network] || '';
+        const pending = requests[currency + ':' + network];
+        return `<div><strong>${currency} · ${escapeHTML(network)}</strong>${statusBadge('pending', current ? 'Configured' : 'Not configured')}
+          <p>Current: <code>${escapeHTML(current || '—')}</code></p>
+          ${pending ? `<p>Requested (not active): <code>${escapeHTML(pending.address)}</code></p><p>Requested ${readableDate(pending.date)} UTC · ${accountCode(pending.actor)}</p>` : ''}
+          ${mayRequest ? `<details><summary>Request address change</summary><form method="post" action="${adminRoute}/action">
+            ${hidden('operation', 'request-deposit-address')}${hidden('currency', currency)}${hidden('network', network)}${hidden('previous', current)}
+            <label>Proposed receiving address<input name="address" maxlength="160" autocomplete="off" spellcheck="false" required></label>
+            <label>Reason and verification reference<input name="reason" minlength="3" maxlength="160" required></label>
+            <button type="submit">Record change request</button></form></details>` : ''}</div>`;
+      })).join('')}</div>
   </section>
   <section class="td-admin-section"><h2>Address history</h2>
     ${config.addressChanges?.length ? `<div class="td-admin-table"><table><thead><tr><th scope="col">Changed (UTC)</th><th scope="col">Network</th>
@@ -493,7 +506,7 @@ function runtimeAuditPage(rows) {
 }
 
 function adminPage(accounts, { actor, params, error = '', raceJournal, race, depositsConfig = {}, cashQueue, promoCodes, recentBets = [], adjustments = [], mayAdjustCash = false, waitingBattles = 0, wagerSettings, gameMaintenance, rainSettings, demoOdds,
-  canManageRuntime = false, runtimeAudit = [] }) {
+  canManageRuntime = false, runtimeAudit = [], liveDepositAddresses = {}, depositAddressRequests = {}, canRequestDepositAddress = false, liveCashierAvailable = false }) {
   const entries = [...accounts].sort((a, b) => b.createdAt - a.createdAt);
   const deposits = entries.flatMap(account => (account.wallet.depositClaims || []).map(claim => ({ ...claim, account })));
   const withdrawals = entries.flatMap(account => (account.wallet.cartTransactions || [])
@@ -526,7 +539,7 @@ function adminPage(accounts, { actor, params, error = '', raceJournal, race, dep
     case 'users': content = usersPage(entries, (params.get('q') || '').trim().slice(0, 80), params.get('member'), actor, mayAdjustCash, recentBets); break;
     case 'bets': content = recentBetsPage(recentBets, entries.find(account => account.id === params.get('member'))); break;
     case 'streamers': content = streamerQueue(entries, params.get('member'), now); break;
-    case 'deposit-addresses': content = depositSettingsPage(depositsConfig); break;
+    case 'deposit-addresses': content = depositSettingsPage(depositsConfig, liveDepositAddresses, depositAddressRequests, canRequestDepositAddress, liveCashierAvailable); break;
     case 'flags': content = flagsPage(flags, params.get('kind')); break;
     case 'race': content = racePage(entries, raceJournal, { ...race, week: params.get('week'), now: Date.now(), admin: adminRoute }); break;
     case 'activity': content = auditPage(entries, adjustments) + runtimeAuditPage(runtimeAudit); break;

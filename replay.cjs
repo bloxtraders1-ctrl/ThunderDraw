@@ -64,6 +64,7 @@ const { withdrawBalance, decideWithdrawal } = require('./cart-engine.cjs');
 const { totalDeposits, depositAddresses } = require('./wallet-deposit.cjs');
 const { assetIcon } = require('./wallet-reference-icons.cjs');
 const { activeDepositAddresses, saveDepositAddress } = require('./deposit-settings.cjs');
+const addressReview = require('./deposit-address-review.cjs');
 const { streamerAction, saveStreamerTerms, reviewStreamer, updateCommission, keyPattern, verifyKey, creatorSlug, creatorHandles, publishedCampaign, rankedReferrals } = require('./streamer.cjs');
 const { streamerPage } = require('./streamer-page.cjs');
 const { migrateClaimTerms, applyBonusWager, fundedPack, activeFunding, playWallet, prepareFundedStake, debitFundedStake, settleFundedPayout } = require('./streamer-funding.cjs');
@@ -1843,7 +1844,11 @@ const server = http.createServer(async (req,res) => {
             rainSettings: rainSettings(), demoOdds, canManageRuntime: Boolean(cashLedger),
             runtimeAudit: !tab || tab === 'activity' || tab === 'overview' ? cashLedger?.runtimeAudit() : undefined,
             wagerSettings: tab === 'wager-rates' ? cashLedger?.wagerRates() : undefined,
-            waitingBattles: localBattles.list().filter(waitingBattle).length, depositsConfig: depositSettings() }), '',
+            waitingBattles: localBattles.list().filter(waitingBattle).length, depositsConfig: depositSettings(),
+            liveDepositAddresses: activeDepositAddresses(depositSettings()),
+            depositAddressRequests: tab === 'deposit-addresses' && cashLedger ? addressReview.requests(cashLedger) : {},
+            canRequestDepositAddress: Boolean(cashLedger && requester.id === cashTreasuryId),
+            liveCashierAvailable: Boolean(cashLedger) }), '',
           '<link rel="stylesheet" href="/_local/site.css"><link rel="stylesheet" href="/_local/admin.css"><link rel="stylesheet" href="/_local/admin-wagers.css"><link rel="stylesheet" href="/_local/race.css"><script defer src="/_local/payment-copy.js"></script>')
           .replace('<body>', '<body data-td-site>'));
       };
@@ -1860,6 +1865,14 @@ const server = http.createServer(async (req,res) => {
         return send(404, 'text/plain; charset=utf-8', 'Page not found.');
       }
       const operation = fields.get('operation');
+      if (operation === 'request-deposit-address') {
+        const params = new URLSearchParams({ tab: 'deposit-addresses' });
+        if (!cashLedger || requester.id !== cashTreasuryId) return renderAdmin(403, params, 'Only the reserve operator can request address changes.');
+        const result = addressReview.record(cashLedger, fields, requester.id, activeDepositAddresses(depositSettings()));
+        if (result.error) return renderAdmin(result.status || 400, params, result.error);
+        params.set('saved', operation);
+        return redirectTo(res, adminRoute + '?' + params);
+      }
       if (operation === 'cancel-waiting-battles') {
         const tab = new URLSearchParams({ tab: 'battles' });
         if (fields.get('confirm') !== '1') return renderAdmin(400, tab, 'Confirm the cancellation first.');

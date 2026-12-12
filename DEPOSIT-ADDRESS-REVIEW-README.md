@@ -1,0 +1,6 @@
+# Deposit address review patch
+Based on ThunderDraw_Affiliate_Leaderboard_Admin_Update.zip. Replace replay.cjs and admin-page.cjs, add deposit-address-review.cjs. The optional verification script uses existing wallet-deposit.cjs, crypto-details.cjs and deposit-settings.cjs. It uses a mock ledger and generated fixture keys; no network requests or real funds.
+
+Admin > Deposit addresses now shows configured receiving addresses, not a hardcoded Disabled badge. If the live cash ledger is available and the signed-in administrator is the configured reserve operator, each network has a Request address change form. Requests validate network and address syntax, require a reason, compare the current address, and are saved in the existing runtime settings/audit ledger. They do not update actual payment destinations. Format checks are not proof of ownership. Actual rotation must be independently verified through the authorized configuration process, preserving old-address monitoring and payment reconciliation. No legacy cashier gate, payment route, environment setting, balances, game code or CSS was changed. No live deployment or hosted test was performed.
+
+Run node --check on the three source files and node verify-deposit-address-review.cjs in your existing project. Back up persistent data before any deployment.
