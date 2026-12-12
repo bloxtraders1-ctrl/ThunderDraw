@@ -21,7 +21,7 @@ const mark = (title, value) => `<div><dt>${title}</dt><dd>${value}</dd></div>`;
 const notice = { start: 'Session started.', end: 'Session saved.', daily: 'Streamer balance claimed.',
   'claim-balance': 'Streamer balance claimed and ready to play.', 'withdraw-balance': 'Withdrawal requested. Track its status in Payments.',
   funding: 'Wallet funding updated.', play: 'Practice pack opened.', cashout: 'Cashout sent to admin for review.',
-  propose: 'Leaderboard sent to admin for approval.', revoke: 'Leaderboard API key revoked.' };
+  propose: 'Leaderboard sent to admin for approval.', 'accept-campaign-edit': 'Revised leaderboard terms accepted.', revoke: 'Leaderboard API key revoked.' };
 
 function sessionCard(streamer, blocked) {
   const active = streamer.session;
@@ -141,6 +141,8 @@ function campaignCard(streamer, terms, now, blocked, boardURL) {
     <div class="td-creator-row"><h2>Referral leaderboard</h2>${boardStatus ? `<span class="td-creator-badge">${boardStatus}</span>` : ''}</div>
     ${campaign ? `<dl class="td-creator-metrics">${mark('Prize pool', dollars(campaign.pool))}${mark('Your contribution', dollars(campaign.creatorShare))}
       ${mark('ThunderDraw contribution', dollars(campaign.pool - campaign.creatorShare))}</dl>
+      ${pending && campaign.adminRevision ? `<p>Revised duration: ${campaign.duration} days. Prizes: ${campaign.prizes.map(dollars).join(' · ')}.</p>
+      ${campaign.revisionAccepted === campaign.adminRevision ? '<p>Revised terms accepted. Awaiting admin approval.</p>' : `<form action="/api/streamer/action" method="post">${hidden('record', campaign.id)}${hidden('revision', campaign.adminRevision)}${button('accept-campaign-edit', 'Accept revised terms', blocked)}</form>`}` : ''}
       ${active && campaign.endsAt > now ? `<p>Time left <strong data-stream-end="${campaign.endsAt}"></strong></p>` : ''}
       ` : ''}
     ${boardURL ? `<label class="td-creator-share-label">Unlisted board link

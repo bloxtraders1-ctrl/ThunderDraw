@@ -44,6 +44,7 @@ const { houseGamePage, boardGamePage } = require('./house-game-pages.cjs');
 const coinflipEnabled = process.env.THUNDERDRAW_COINFLIP !== '0';
 const { createAccounts, AccountError, affiliateRate, minimumAffiliateClaimCents, affiliateWithdrawalBalance } = require('./accounts.cjs');
 const accountPages = require('./account-pages.cjs');
+const affiliateReconciliation = require('./affiliate-reconciliation.cjs');
 const walletPages = require('./wallet-pages.cjs');
 const { cashWalletPage, cashWalletHeader, cashQueuePage, promoAdminPage } = require('./manual-cash-pages.cjs');
 const { migrateInventory, creditDrops } = require('./cash-settlement.cjs');
@@ -1826,6 +1827,14 @@ const server = http.createServer(async (req,res) => {
             if (state.initialized) entry.wallet.cashBounty = cashRewards.activeBounty(state, Date.now());
           }
         }
+        if (tab === 'users' && member && requester.id === cashTreasuryId) {
+          const entry = entries.find(item => item.id === member);
+          if (entry) {
+            const current = readLocalWallet(accountWalletPath(member));
+            entry.affiliateReview = affiliateReconciliation.snapshot(affiliateStats(entry, current));
+            entry.affiliateCorrectionReviews = current.affiliateCorrectionReviews || [];
+          }
+        }
         const adjustments = !tab || tab === 'activity' || tab === 'overview' ? cashLedger?.balanceAdjustments() ?? [] : [];
         return send(status, 'text/html; charset=utf-8', documentPage('Admin',
           adminPage(entries, { actor: requester.id, params, error, raceJournal, race, cashQueue, promoCodes, recentBets, adjustments,
@@ -2048,13 +2057,14 @@ const server = http.createServer(async (req,res) => {
       const depositAction = operation === 'approve' || operation === 'reject';
       const withdrawalAction = operation === 'mark-sent' || operation === 'reject-withdrawal';
       const creatorAction = ['creator-settings', 'creator-cashout-pay', 'creator-cashout-reject', 'creator-campaign-approve',
-        'creator-campaign-reject', 'creator-campaign-settle'].includes(operation);
-      if (!target || !(depositAction || withdrawalAction || creatorAction || ['adjust', 'controls', 'vip-settings', 'vip-bounty', 'vip-bounty-start'].includes(operation))) {
+        'creator-campaign-reject', 'creator-campaign-settle', 'creator-campaign-edit'].includes(operation);
+      if (!target || !(depositAction || withdrawalAction || creatorAction || ['adjust', 'controls', 'vip-settings', 'vip-bounty', 'vip-bounty-start', 'affiliate-correction-review'].includes(operation))) {
         return send(400, 'text/plain', 'Choose an existing account and an available action.');
       }
       const params = new URLSearchParams(withdrawalAction ? { tab: 'cashier', queue: 'withdrawals' }
         : depositAction ? { tab: 'cashier' } : { tab: creatorAction ? 'streamers' : 'users', member: targetId });
       const now = Date.now();
+      if (operation === 'affiliate-correction-review' && requester.id !== cashTreasuryId) return send(403, 'text/plain', 'Only the configured reserve operator can record affiliate corrections.');
       const alreadyApproved = key => profiles.list().some(member => readLocalWallet(accountWalletPath(member.id))
         .depositClaims?.some(claim => claim.key === key && claim.status === 'approved'));
       const alreadySent = key => profiles.list().some(member => readLocalWallet(accountWalletPath(member.id))
@@ -2067,6 +2077,7 @@ const server = http.createServer(async (req,res) => {
         return updateLocalWallet(accountWalletPath(targetId), wallet => {
         if (depositAction) return decideClaim(wallet, fields, requester.id, now, alreadyApproved);
         if (withdrawalAction) return decideWithdrawal(wallet, fields, requester.id, now, alreadySent);
+        if (operation === 'affiliate-correction-review') return affiliateReconciliation.recordCorrection(wallet, fields, requester.id, now, affiliateStats(target, wallet));
         if (creatorAction) {
           const stats = affiliateStats(target, wallet);
           return operation === 'creator-settings' ? saveStreamerTerms(wallet, fields, requester.id, now, stats)
@@ -2383,7 +2394,7 @@ const server = http.createServer(async (req,res) => {
       if (!paymentsEnabled && ['withdraw-balance', 'cashout'].includes(action)) {
         return send(403, 'application/json', '{"message":"Creator withdrawals and cashouts are unavailable."}');
       }
-      const tools = ['key', 'revoke', 'propose'].includes(action);
+      const tools = ['key', 'revoke', 'propose', 'accept-campaign-edit'].includes(action);
       const params = new URLSearchParams(tools ? { tab: 'tools' } : {});
       const wantsJSON = req.headers.accept === 'application/json';
       if (action === 'key' && !wantsJSON) return renderStreamer(400, params, 'Enable JavaScript to generate and copy your key.');

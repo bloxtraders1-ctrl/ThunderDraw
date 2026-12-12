@@ -169,6 +169,28 @@ function proposeCampaign(streamer, terms, fields, now) {
   return {};
 }
 
+// Only unapproved proposals can be edited. A revised proposal requires the
+// creator's explicit consent before any share is debited or terms published.
+function editCampaign(wallet, campaign, fields, actor, now) {
+  if (accountRole(wallet) !== 'streamer' || accountHold(wallet)) return fault('An active streamer account is required.');
+  if (campaign.status !== 'pending') return fault('Published or settled leaderboard terms cannot be edited here.');
+  if (fields.get('revision') !== String(campaign.adminRevision || '')) return fault('This proposal changed. Refresh and review it again.');
+  const terms = streamerTerms(wallet);
+  const duration = bounded(fields.get('duration'), 1, 30);
+  const prizes = fields.getAll('prize').filter(v => v.trim()).map(v => parseDollars(v));
+  const pool = prizes.reduce((sum, n) => sum + (n || 0), 0);
+  const reason = (fields.get('reason') || '').trim();
+  if (!duration || !prizes.length || prizes.length > 10 || prizes.some((v,i) => !v || (i && v > prizes[i-1])) ||
+      pool > terms.campaignCapCents || reason.length < 3 || reason.length > 160) return fault('Enter 1–30 days, up to 10 descending positive prizes within the approved cap, and a reason.', 400);
+  const share = Math.floor(pool * (100 - terms.platformShare) / 100);
+  if (duration === campaign.duration && JSON.stringify(prizes) === JSON.stringify(campaign.prizes) && share === campaign.creatorShare) return { replayed: true };
+  const before = { duration: campaign.duration, prizes: campaign.prizes, pool: campaign.pool, creatorShare: campaign.creatorShare };
+  Object.assign(campaign, { duration, prizes, pool, creatorShare: share, adminRevision: randomUUID(), revisionAccepted: null });
+  audit(wallet, { action: 'Creator leaderboard proposal edited', actor, date: now, before, after: { duration, prizes, pool, creatorShare: share }, reason,
+    summary: `Duration ${before.duration} → ${duration} days; pool $${(before.pool/100).toFixed(2)} → $${(pool/100).toFixed(2)}. Creator acceptance required. ${reason}` });
+  return {};
+}
+
 function streamerAction(wallet, fields, { accountId, now, catalog, draw }) {
   if (accountRole(wallet) !== 'streamer') return fault('Streamer access is required.', 403);
   const hold = accountHold(wallet);
@@ -204,6 +226,14 @@ function streamerAction(wallet, fields, { accountId, now, catalog, draw }) {
     case 'play': return playPractice(streamer, fields, catalog, draw, now);
     case 'cashout': return requestCashout(streamer, terms, now);
     case 'propose': return proposeCampaign(streamer, terms, fields, now);
+    case 'accept-campaign-edit': {
+      const board = streamer.campaign;
+      if (!board || board.status !== 'pending' || !board.adminRevision || board.id !== fields.get('record') || board.adminRevision !== fields.get('revision')) return fault('This proposal changed. Review the latest terms.');
+      if (board.revisionAccepted === board.adminRevision) return { replayed: true };
+      board.revisionAccepted = board.adminRevision;
+      audit(wallet, { action: 'Creator accepted revised leaderboard', actor: accountId, date: now, summary: `Accepted ${board.duration} days, $${(board.pool/100).toFixed(2)} pool.` });
+      return {};
+    }
     case 'key': return setKey(wallet, accountId, now);
     case 'revoke': delete streamer.key; return {};
     default: return fault('Choose a valid streamer action.', 400);
@@ -253,6 +283,7 @@ function rankedReferrals(referrals, campaign, now) {
 }
 
 function approveCampaign(wallet, campaign, now) {
+  if (campaign.adminRevision && campaign.revisionAccepted !== campaign.adminRevision) return fault('The creator must accept the revised proposal before approval.');
   const terms = streamerTerms(wallet);
   if (accountRole(wallet) !== 'streamer' || accountHold(wallet)) return fault('An active streamer account is required.');
   const creatorShare = Math.floor(campaign.pool * (100 - terms.platformShare) / 100);
@@ -311,6 +342,8 @@ function reviewStreamer(wallet, fields, { actor, now, refs, pay }) {
   }
   const campaign = streamer.campaign;
   if (!campaign || campaign.id !== fields.get('record')) return fault('Leaderboard not found.', 404);
+  if (operation === 'creator-campaign-edit') return editCampaign(wallet, campaign, fields, actor, now);
+  if (operation === 'creator-campaign-approve' && campaign.adminRevision && fields.get('revision') !== campaign.adminRevision) return fault('This proposal changed. Refresh before approving.');
   if (operation === 'creator-campaign-settle') {
     const result = settleCampaign(wallet, campaign, refs, now, pay);
     if (result.error || result.replayed) return result;

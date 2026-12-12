@@ -45,6 +45,8 @@ const noticeText = {
   'creator-cashout-pay': 'Streamer cashout approved.',
   'creator-cashout-reject': 'Streamer cashout declined.',
   'creator-campaign-approve': 'Referral leaderboard started.',
+  'creator-campaign-edit': 'Revised proposal saved; creator acceptance required.',
+  'affiliate-correction-review': 'Affiliate correction recorded for review; no funds or statistics changed.',
   'creator-campaign-reject': 'Referral leaderboard declined.',
   'vip-settings': 'VIP rates updated.',
   'vip-bounty-start': 'The VIP wager bounty is active.',
@@ -164,6 +166,28 @@ function balanceEditor(account, mayAdjustCash) {
   </form>`;
 }
 
+function affiliateCorrectionForm(account) {
+  const stats = account.affiliateReview;
+  if (!stats) return '';
+  const recent = account.affiliateCorrectionReviews?.[0];
+  const amount = n => (n / 100).toFixed(2);
+  return `<form method="post" action="${adminRoute}/action">
+    <h3>Affiliate reconciliation</h3>
+    ${hidden('operation', 'affiliate-correction-review')}${hidden('member', account.id)}${hidden('requestId', randomUUID())}${hidden('expected', JSON.stringify(stats))}
+    <p>Ledger totals: ${stats.referrals} referrals · ${dollars(stats.deposits)} deposits · ${dollars(stats.staked)} qualifying wagers · ${dollars(stats.earned)} earned · ${dollars(stats.claimed)} claimed.</p>
+    <label>Proposed total referrals<input name="referrals" type="number" min="0" step="1" value="${stats.referrals}" required></label>
+    <label>Proposed deposited (USD)<input name="deposited" type="number" min="0" step=".01" value="${amount(stats.deposits)}" required></label>
+    <label>Proposed qualifying wager (USD)<input name="wagered" type="number" min="0" step=".01" value="${amount(stats.staked)}" required></label>
+    <label>Verified expected house-edge revenue (USD)<input name="verifiedEdge" type="number" min="0" step=".01" required></label>
+    <p>Commission estimate = verified expected house-edge revenue × ${stats.rate}%. Use settlement-time game rules, not actual player losses.</p>
+    <label>Receipt IDs / reconciliation evidence<input name="evidence" type="text" minlength="3" maxlength="500" required></label>
+    ${reasonInput}
+    <p>This records a proposed correction only; it cannot change public totals, competition standings or payable earnings.</p>
+    <button class="td-admin-primary">Record correction for review</button>
+    ${recent ? `<p>Last proposed: ${recent.proposed.referrals} referrals · ${dollars(recent.proposed.deposits)} deposits · ${dollars(recent.proposed.staked)} wagers · ${dollars(recent.proposed.estimatedCommission)} estimated commission (not payable).</p><p>Reason: ${escapeHTML(recent.reason)} · Evidence: ${escapeHTML(recent.evidence)}</p>` : ''}
+  </form>`;
+}
+
 function userDetail(account, actor, mayAdjustCash, recentBets) {
   const { status, limits = {} } = accountPolicy(account.wallet);
   const role = accountRole(account.wallet);
@@ -194,6 +218,7 @@ function userDetail(account, actor, mayAdjustCash, recentBets) {
         <button class="td-admin-primary">Save controls</button>
       </form>
       ${balanceEditor(account, mayAdjustCash)}
+      ${affiliateCorrectionForm(account)}
       ${mayAdjustCash && account.wallet.cashStats ? `<form method="post" action="${adminRoute}/action">
         <h3>Lifetime qualifying wager</h3>
         ${hidden('operation', 'set-player-wager')}${hidden('member', account.id)}
@@ -353,7 +378,7 @@ function streamerQueue(entries, member, now) {
   const chosen = streamers.find(account => account.id === member);
   const link = id => tabURL('streamers') + '&amp;member=' + encodeURIComponent(id);
   const decision = (account, record, buttons) => `<form class="td-admin-decisions" action="${adminRoute}/action" method="post">
-    ${hidden('member', account.id)}${hidden('record', record.id)}${buttons.map(([operation, label]) =>
+    ${hidden('member', account.id)}${hidden('record', record.id)}${hidden('revision', record.adminRevision || '')}${buttons.map(([operation, label]) =>
       `<button name="operation" value="${operation}"${operation.endsWith('reject') ? '' : ' class="td-admin-primary"'}>${label}</button>`).join('')}</form>`;
   const reviews = entries.flatMap(account => {
     const creator = account.wallet.streamer;
@@ -367,7 +392,16 @@ function streamerQueue(entries, member, now) {
         <h3>Referral leaderboard · ${dollars(board.pool)}</h3>
         <p>${escapeHTML(account.name)} · ${board.duration} days · ${board.prizes.length} prizes</p>
         <p>Streamer contribution ${dollars(board.creatorShare)} · ThunderDraw contribution ${dollars(board.pool - board.creatorShare)}</p>
-        ${board.status === 'pending' ? decision(account, board, [['creator-campaign-approve', 'Approve and start'], ['creator-campaign-reject', 'Decline']])
+        ${board.status === 'pending' ? `${board.adminRevision && board.revisionAccepted !== board.adminRevision ? '<p>Awaiting creator acceptance of revised terms.</p>' : ''}
+          ${decision(account, board, [...(board.adminRevision && board.revisionAccepted !== board.adminRevision ? [] : [['creator-campaign-approve', 'Approve and start']]), ['creator-campaign-reject', 'Decline']])}
+          <form action="${adminRoute}/action" method="post" class="td-admin-creator-terms">
+            ${hidden('member', account.id)}${hidden('record', board.id)}${hidden('revision', board.adminRevision || '')}${hidden('operation', 'creator-campaign-edit')}
+            <h3>Edit pending leaderboard</h3>
+            <label>Duration (days)<input type="number" name="duration" min="1" max="30" step="1" value="${board.duration}" required></label>
+            <div class="td-admin-limit-fields">${Array.from({length:10}, (_, i) => `<label>Place ${i+1} (USD)<input type="number" name="prize" min=".01" step=".01" value="${board.prizes[i] ? (board.prizes[i]/100).toFixed(2) : ''}"></label>`).join('')}</div>
+            ${reasonInput}<p>The prize pool is the sum of the prizes. Revised terms must be accepted by the creator before approval.</p>
+            <button class="td-admin-primary">Save revised proposal</button>
+          </form>`
           : board.endsAt <= now ? decision(account, board, [['creator-campaign-settle', 'Credit leaderboard prizes']])
             : `<p>Running until ${readableDate(board.endsAt)} UTC.</p>`}
       </article>`])
